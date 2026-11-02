@@ -27,8 +27,9 @@
 
 // After this long with no pace ever, "Acquiring GPS" becomes "No GPS signal".
 #define GPS_ACQUIRE_GRACE_SEC 30
-// The lit gap turns red when the stalker is this close (meters).
-#define CLOSE_CALL_M 30
+// A close call pulses the chase meter at the rapid-heartbeat beat, so it
+// reads as danger in motion: with a red accent, and on black-and-white screens.
+#define METER_PULSE_MS 500
 // How long the target line stays highlighted after UP/DOWN.
 #define TARGET_FLASH_SEC 2
 
@@ -41,6 +42,9 @@ static char s_plan_name[PLAN_NAME_MAX];
 
 typedef enum { HB_OFF, HB_SOFT, HB_RAPID } HbMode;
 static HbMode s_hb_mode;
+
+static AppTimer *s_pulse_timer;
+static bool s_pulse_dim; // in the pulse's dark half
 
 static bool s_rival_active;
 static char s_rival_buffer[40];
@@ -213,7 +217,8 @@ static void draw_top(GContext *ctx, const RunLayout *l, const char *left,
 
 // The chase: a track from the stalker's furthest point to you. The gap
 // between you is lit; the stalker is a silhouette with glowing eyes that
-// slides toward you as your lead shrinks. Frozen (dimmed) without live pace.
+// slides toward you as your lead shrinks. Frozen (dimmed) without live pace;
+// pulsing on a close call.
 static void draw_meter(GContext *ctx, const RunLayout *l, int32_t lead_m,
                        bool live) {
   GRect r = l->meter;
@@ -232,6 +237,16 @@ static void draw_meter(GContext *ctx, const RunLayout *l, int32_t lead_m,
   }
   int16_t k_x = you_x - (int16_t)(((int32_t)(you_x - far_x) * lead) / KILLER_MAX_LEAD_M);
 
+  // Close call: the gap is too small to carry the pulse alone, so the whole
+  // meter flashes a frame on the bright beat.
+  bool close = live && pace_close_call(lead);
+  bool bright = close && !s_pulse_dim;
+  GColor alarm = PBL_IF_COLOR_ELSE(GColorRed, GColorWhite);
+  if (bright) {
+    graphics_context_set_stroke_color(ctx, alarm);
+    graphics_draw_round_rect(ctx, r, h / 2 < 8 ? h / 2 : 8);
+  }
+
   // Track.
   graphics_context_set_stroke_color(ctx, ui_faint());
   for (int16_t x = r.origin.x; x < k_x; x += 4) {
@@ -239,20 +254,29 @@ static void draw_meter(GContext *ctx, const RunLayout *l, int32_t lead_m,
     graphics_draw_pixel(ctx, GPoint(x + 1, cy));
   }
 
-  // The lit gap.
+  // The lit gap: throbs red to deep red on a close call (on black-and-white
+  // screens it flashes between solid and outline).
   GColor fill = ui_accent();
+  bool hollow = false;
 #if defined(PBL_COLOR)
   if (!live) {
     fill = GColorDarkGray;
-  } else if (lead < CLOSE_CALL_M) {
-    fill = GColorRed;
+  } else if (close) {
+    fill = bright ? GColorRed : GColorBulgarianRose;
   }
+#else
+  hollow = close && !bright;
 #endif
   int16_t inset = h / 5;
   if (you_x > k_x) {
-    graphics_context_set_fill_color(ctx, fill);
-    graphics_fill_rect(ctx, GRect(k_x, r.origin.y + inset, you_x - k_x, h - 2 * inset),
-                       2, GCornersAll);
+    GRect gap = GRect(k_x, r.origin.y + inset, you_x - k_x, h - 2 * inset);
+    if (hollow) {
+      graphics_context_set_stroke_color(ctx, GColorWhite);
+      graphics_draw_round_rect(ctx, gap, 2);
+    } else {
+      graphics_context_set_fill_color(ctx, fill);
+      graphics_fill_rect(ctx, gap, 2, GCornersAll);
+    }
   }
 
   // You.
@@ -275,11 +299,16 @@ static void draw_meter(GContext *ctx, const RunLayout *l, int32_t lead_m,
   if (gap_right - gap_left >= label_w + 2) {
     ui_text(ctx, label, l->meter_font,
             GRect(gap_left, text_y, gap_right - gap_left, h + 4),
-            GTextAlignmentCenter, ui_text_on(fill));
+            GTextAlignmentCenter, ui_text_on(hollow ? GColorBlack : fill));
   } else if (k_x - h / 2 - r.origin.x >= label_w + 2) {
+    // Clear the track under the label so the dots don't strike through it.
+    int16_t label_right = k_x - h / 2 - 2;
+    graphics_context_set_fill_color(ctx, GColorBlack);
+    graphics_fill_rect(ctx, GRect(label_right - label_w - 2, cy - 1, label_w + 2, 3), 0,
+                       GCornerNone);
     ui_text(ctx, label, l->meter_font,
-            GRect(r.origin.x, text_y, k_x - h / 2 - 2 - r.origin.x, h + 4),
-            GTextAlignmentRight, ui_dim());
+            GRect(r.origin.x, text_y, label_right - r.origin.x, h + 4),
+            GTextAlignmentRight, bright ? alarm : ui_dim());
   }
 }
 
@@ -702,6 +731,37 @@ static void update_heartbeat(const RunView *v) {
   }
 }
 
+static void pulse_timer_callback(void *data) {
+  (void)data;
+  s_pulse_timer = NULL;
+  if (!s_canvas) {
+    return;
+  }
+  s_pulse_dim = !s_pulse_dim;
+  s_pulse_timer = app_timer_register(METER_PULSE_MS, pulse_timer_callback, NULL);
+  layer_mark_dirty(s_canvas);
+}
+
+static void stop_pulse(void) {
+  if (s_pulse_timer) {
+    app_timer_cancel(s_pulse_timer);
+    s_pulse_timer = NULL;
+  }
+  s_pulse_dim = false;
+}
+
+// The meter pulses only while there's a live chase and the stalker is close.
+static void update_pulse(const RunView *v) {
+  bool want = v->state == RUN_ACTIVE && v->chasing && v->fresh &&
+              pace_close_call(v->pace->distance_from_killer);
+  if (want && !s_pulse_timer) {
+    s_pulse_dim = false;
+    s_pulse_timer = app_timer_register(METER_PULSE_MS, pulse_timer_callback, NULL);
+  } else if (!want) {
+    stop_pulse();
+  }
+}
+
 static void tick_handler(struct tm *tick_time, TimeUnits units_changed);
 
 static void subscribe_tick(void) {
@@ -724,6 +784,7 @@ void run_window_update(void) {
   }
   RunView v = view_now();
   update_heartbeat(&v);
+  update_pulse(&v);
   layer_mark_dirty(s_canvas);
 }
 
@@ -898,6 +959,7 @@ static void window_unload(Window *window) {
   unsubscribe_tick();
   haptic_stop_heartbeat();
   s_hb_mode = HB_OFF;
+  stop_pulse();
   layer_destroy(s_canvas);
   s_canvas = NULL;
   window_destroy(s_window);

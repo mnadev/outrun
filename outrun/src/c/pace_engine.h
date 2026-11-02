@@ -26,6 +26,8 @@
 // The stalker's head start, and the most lead you can build.
 #define KILLER_START_LEAD_M 100
 #define KILLER_MAX_LEAD_M 200
+// Closer than this is a close call: the chase meter pulses.
+#define KILLER_CLOSE_CALL_M 30
 
 // Pace state relative to target
 typedef enum {
@@ -93,6 +95,12 @@ void pace_engine_adjust_target(int32_t delta_sec);
  * Start a fresh chase: head start restored, no live pace yet.
  */
 void pace_engine_reset(void);
+
+/**
+ * Whether a lead is a close call: the stalker is within KILLER_CLOSE_CALL_M
+ * but hasn't caught you (at 0 there's no gap left to show).
+ */
+bool pace_close_call(int32_t lead_m);
 
 /**
  * Calculate pace state from delta (pure function for testing).

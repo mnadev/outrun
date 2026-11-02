@@ -181,6 +181,15 @@ void test_a_run_without_a_chase_is_not_judged(void) {
   TEST_ASSERT_FALSE(pace_engine_get_data()->chased);
 }
 
+void test_close_call_is_a_small_lead_but_not_a_catch(void) {
+  TEST_ASSERT_FALSE(pace_close_call(KILLER_START_LEAD_M));
+  TEST_ASSERT_FALSE(pace_close_call(KILLER_CLOSE_CALL_M));
+  TEST_ASSERT_TRUE(pace_close_call(KILLER_CLOSE_CALL_M - 1));
+  TEST_ASSERT_TRUE(pace_close_call(1));
+  // Caught: there's no gap left to pulse.
+  TEST_ASSERT_FALSE(pace_close_call(0));
+}
+
 void test_lead_never_goes_below_zero(void) {
   run_at(900, 0, 600);
   TEST_ASSERT_EQUAL_INT32(0, lead());
@@ -261,6 +270,7 @@ int main(void) {
   RUN_TEST(test_stale_pace_freezes_the_chase);
   RUN_TEST(test_chase_holds_when_not_chasing);
   RUN_TEST(test_a_run_without_a_chase_is_not_judged);
+  RUN_TEST(test_close_call_is_a_small_lead_but_not_a_catch);
   RUN_TEST(test_lead_never_goes_below_zero);
   RUN_TEST(test_lead_never_exceeds_the_cap);
   RUN_TEST(test_closest_call_remembers_the_smallest_lead);

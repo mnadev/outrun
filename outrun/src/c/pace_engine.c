@@ -28,6 +28,10 @@ PaceState pace_calculate_state(int32_t delta) {
   }
 }
 
+bool pace_close_call(int32_t lead_m) {
+  return lead_m > 0 && lead_m < KILLER_CLOSE_CALL_M;
+}
+
 static int32_t clamp_target(int32_t target_pace_sec_per_km) {
   // Reasonable values: 3:00 to 15:00 per km
   if (target_pace_sec_per_km < 180) {
