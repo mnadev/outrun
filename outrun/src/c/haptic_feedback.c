@@ -28,12 +28,6 @@ void haptic_deinit(void) { haptic_stop_heartbeat(); }
 
 void haptic_jump_scare(void) { themes_haptic_scare(); }
 
-void haptic_segment_change(void) { feedback_fire(HAPTIC_SEGMENT_CHANGE); }
-
-void haptic_fire_alert(AlertType alert) {
-  feedback_fire(haptic_event_for_alert(alert));
-}
-
 // The heartbeat loop beat: short and guaranteed to finish well before the
 // next enqueue, so vibes never queues patterns back-to-back into continuous
 // vibration. The theme "danger" pattern (up to ~1.1s) is too long to repeat

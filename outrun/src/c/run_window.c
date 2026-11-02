@@ -1,9 +1,17 @@
 /**
- * run_window.c - Running pacer UI
+ * run_window.c - The run screen: live pace, the chase, and the summary.
+ *
+ * One canvas layer draws everything from the current run state, laid out per
+ * screen shape. Top to bottom:
+ *   elapsed time / distance
+ *   hero number (current pace, or heart rate on a heart-rate step)
+ *   target line
+ *   chase meter: the stalker closing in on you, gap in meters
+ *   context row (plan step, ghost rival, average pace, heart rate)
+ *   status band in the stalker's voice
  */
 
 #include "run_window.h"
-#include "accent.h"
 #include "comm.h"
 #include "haptic_feedback.h"
 #include "pace_engine.h"
@@ -12,18 +20,24 @@
 #include "run_state.h"
 #include "settings.h"
 #include "stalker_themes.h"
+#include "ui.h"
 #include "watch_interface.h"
 
+#include <string.h>
+
+// After this long with no pace ever, "Acquiring GPS" becomes "No GPS signal".
+#define GPS_ACQUIRE_GRACE_SEC 30
+// The lit gap turns red when the stalker is this close (meters).
+#define CLOSE_CALL_M 30
+// How long the target line stays highlighted after UP/DOWN.
+#define TARGET_FLASH_SEC 2
+
 static Window *s_window;
-static TextLayer *s_pace_label;
-static TextLayer *s_pace_layer;
-static TextLayer *s_hr_layer;
-static TextLayer *s_stats_layer;
-static TextLayer *s_segment_layer;
-static TextLayer *s_status_layer;
-static Layer *s_killer_bar;
+static Layer *s_canvas;
 static bool s_show_summary;
 static bool s_tick_subscribed;
+static uint32_t s_target_flash_until; // run-elapsed second the highlight ends
+static char s_plan_name[PLAN_NAME_MAX];
 
 typedef enum { HB_OFF, HB_SOFT, HB_RAPID } HbMode;
 static HbMode s_hb_mode;
@@ -31,25 +45,656 @@ static HbMode s_hb_mode;
 static bool s_rival_active;
 static char s_rival_buffer[40];
 
-// Live-pace honesty: don't present the target as if it were a live reading
-// before the phone delivers real GPS pace, or after the feed goes stale.
-#define PACE_STALE_SEC 10        // no pace for this long -> treat as lost
-#define GPS_ACQUIRE_GRACE_SEC 30 // after this with no pace ever -> "no signal"
-static bool s_live_pace;         // have we ever received pace this run?
-static uint32_t s_last_pace_sec; // elapsed seconds at the last pace update
+typedef struct {
+  GRect top;   // elapsed + distance
+  GRect hero;  // big number
+  GRect sub;   // target line
+  GRect meter; // chase meter
+  GRect info;  // context row
+  GRect band;  // status band
+  int16_t pad; // side padding for left/right aligned text
+  const char *top_font;
+  const char *hero_font;
+  const char *sub_font;
+  const char *meter_font;
+  const char *info_font;
+  const char *band_font;
+  int16_t band_px;
+  int16_t heart_px;
+} RunLayout;
 
-static char s_pace_buffer[32];
-static char s_hr_buffer[24];
-static char s_stats_buffer[40];
-static char s_segment_buffer[40];
+static RunLayout layout_for(GRect b) {
+  RunLayout l;
+  l.hero_font = FONT_KEY_LECO_42_NUMBERS;
+  l.meter_font = FONT_KEY_GOTHIC_14_BOLD;
+#if defined(PBL_ROUND)
+  // Everything stays inside the circle: the narrow top and bottom rows carry
+  // the shortest text, and the band's words sit in its upper part.
+  l.pad = 0;
+  l.top = GRect(0, 14, b.size.w, 24);
+  l.hero = GRect(0, 34, b.size.w, 48);
+  l.sub = GRect(0, 82, b.size.w, 18);
+  l.meter = GRect(26, 102, b.size.w - 52, 18);
+  l.info = GRect(24, 122, b.size.w - 48, 22);
+  l.band = GRect(0, 146, b.size.w, b.size.h - 146);
+  l.top_font = FONT_KEY_GOTHIC_18_BOLD;
+  l.sub_font = FONT_KEY_GOTHIC_14_BOLD;
+  l.info_font = FONT_KEY_GOTHIC_18_BOLD;
+  l.band_font = FONT_KEY_GOTHIC_14_BOLD;
+  l.band_px = 14;
+  l.heart_px = 9;
+#elif PBL_DISPLAY_WIDTH >= 200
+  l.pad = 8;
+  l.top = GRect(0, 0, b.size.w, 30);
+  l.hero = GRect(0, 34, b.size.w, 52);
+  l.sub = GRect(0, 88, b.size.w, 24);
+  l.meter = GRect(8, 118, b.size.w - 16, 26);
+  l.info = GRect(0, 152, b.size.w, 32);
+  l.band = GRect(0, 192, b.size.w, b.size.h - 192);
+  l.top_font = FONT_KEY_GOTHIC_24_BOLD;
+  l.sub_font = FONT_KEY_GOTHIC_18_BOLD;
+  l.meter_font = FONT_KEY_GOTHIC_18_BOLD;
+  l.info_font = FONT_KEY_GOTHIC_24_BOLD;
+  l.band_font = FONT_KEY_GOTHIC_24_BOLD;
+  l.band_px = 24;
+  l.heart_px = 13;
+#else
+  l.pad = 5;
+  l.top = GRect(0, 0, b.size.w, 22);
+  l.hero = GRect(0, 22, b.size.w, 48);
+  l.sub = GRect(0, 70, b.size.w, 18);
+  l.meter = GRect(5, 92, b.size.w - 10, 20);
+  l.info = GRect(0, 116, b.size.w, 24);
+  l.band = GRect(0, b.size.h - 24, b.size.w, 24);
+  l.top_font = FONT_KEY_GOTHIC_18_BOLD;
+  l.sub_font = FONT_KEY_GOTHIC_14_BOLD;
+  l.info_font = FONT_KEY_GOTHIC_18_BOLD;
+  l.band_font = FONT_KEY_GOTHIC_18_BOLD;
+  l.band_px = 18;
+  l.heart_px = 9;
+#endif
+  return l;
+}
+
+// --- Run facts the screen is drawn from ------------------------------------
+
+typedef struct {
+  RunState state;
+  const RunStats *stats;
+  const PaceData *pace;
+  const ThemeConfig *theme;
+  const PlanSegment *segment; // current plan step, NULL on a quick run
+  bool planned;
+  bool fresh;       // live pace is current
+  bool chasing;     // the stalker is running (there's a pace target)
+  bool hr_hero;     // heart rate is the hero number (HR-target step + HR)
+  uint8_t bpm;      // 0 when unknown
+  uint8_t hr_lo;
+  uint8_t hr_hi;
+} RunView;
+
+static RunView view_now(void) {
+  RunView v;
+  v.state = run_state_get();
+  v.stats = run_state_get_stats();
+  v.pace = pace_engine_get_data();
+  v.theme = themes_get_current_config();
+  v.planned = run_session_is_planned();
+  v.segment = v.planned ? plan_progress_current_segment(run_session_get_progress())
+                        : NULL;
+  if (v.planned && !v.segment && v.state == RUN_IDLE) {
+    v.segment = run_session_first_segment();
+  }
+  v.fresh = pace_engine_is_fresh(v.stats->elapsed_seconds);
+  v.chasing = run_session_has_pace_target();
+
+  const AppSettings *settings = settings_get();
+  v.hr_lo = settings->hr_zone_lo;
+  v.hr_hi = settings->hr_zone_hi;
+  if (v.segment && v.segment->target_type == SEG_TARGET_HR) {
+    v.hr_lo = (uint8_t)v.segment->target_lo;
+    v.hr_hi = (uint8_t)v.segment->target_hi;
+  }
+  v.bpm = UI_HAS_HR && watch_heart_rate_available() ? watch_heart_rate() : 0;
+  v.hr_hero = UI_HAS_HR && v.segment && v.segment->target_type == SEG_TARGET_HR &&
+              v.bpm > 0 && v.state != RUN_IDLE;
+  return v;
+}
+
+static GColor hr_color(const RunView *v) {
+#if defined(PBL_COLOR)
+  if (v->bpm > v->hr_hi) {
+    return GColorRed;
+  }
+  if (v->bpm < v->hr_lo) {
+    return GColorCyan;
+  }
+#endif
+  (void)v;
+  return GColorWhite;
+}
+
+static void format_distance(char *buffer, size_t size, uint32_t meters) {
+  settings_format_distance_precise(buffer, size, meters);
+}
+
+static void format_remaining(char *buffer, size_t size, const PlanSegment *seg,
+                             uint32_t remaining) {
+  if (seg->end_type == SEG_END_DURATION) {
+    ui_format_elapsed(buffer, size, remaining);
+  } else {
+    settings_format_distance_precise(buffer, size, remaining);
+  }
+}
+
+// --- Regions -------------------------------------------------------------
+
+static void draw_top(GContext *ctx, const RunLayout *l, const char *left,
+                     const char *right, GColor color) {
+  if (UI_ROUND) {
+    char both[32];
+    if (right && right[0]) {
+      snprintf(both, sizeof(both), "%s  %s", left, right);
+    } else {
+      snprintf(both, sizeof(both), "%s", left);
+    }
+    ui_text(ctx, both, l->top_font, l->top, GTextAlignmentCenter, color);
+    return;
+  }
+  GRect box = GRect(l->top.origin.x + l->pad, l->top.origin.y,
+                    l->top.size.w - 2 * l->pad, l->top.size.h);
+  if (!right || !right[0]) {
+    ui_text(ctx, left, l->top_font, box, GTextAlignmentCenter, color);
+    return;
+  }
+  ui_text(ctx, left, l->top_font, box, GTextAlignmentLeft, color);
+  ui_text(ctx, right, l->top_font, box, GTextAlignmentRight, color);
+}
+
+// The chase: a track from the stalker's furthest point to you. The gap
+// between you is lit; the stalker is a silhouette with glowing eyes that
+// slides toward you as your lead shrinks. Frozen (dimmed) without live pace.
+static void draw_meter(GContext *ctx, const RunLayout *l, int32_t lead_m,
+                       bool live) {
+  GRect r = l->meter;
+  int16_t h = r.size.h;
+  int16_t cy = r.origin.y + h / 2;
+  int16_t you_r = h / 2 - 2;
+  int16_t you_x = r.origin.x + r.size.w - h / 2;
+  int16_t far_x = r.origin.x + h / 2;
+
+  int32_t lead = lead_m;
+  if (lead < 0) {
+    lead = 0;
+  }
+  if (lead > KILLER_MAX_LEAD_M) {
+    lead = KILLER_MAX_LEAD_M;
+  }
+  int16_t k_x = you_x - (int16_t)(((int32_t)(you_x - far_x) * lead) / KILLER_MAX_LEAD_M);
+
+  // Track.
+  graphics_context_set_stroke_color(ctx, ui_faint());
+  for (int16_t x = r.origin.x; x < k_x; x += 4) {
+    graphics_draw_pixel(ctx, GPoint(x, cy));
+    graphics_draw_pixel(ctx, GPoint(x + 1, cy));
+  }
+
+  // The lit gap.
+  GColor fill = ui_accent();
+#if defined(PBL_COLOR)
+  if (!live) {
+    fill = GColorDarkGray;
+  } else if (lead < CLOSE_CALL_M) {
+    fill = GColorRed;
+  }
+#endif
+  int16_t inset = h / 5;
+  if (you_x > k_x) {
+    graphics_context_set_fill_color(ctx, fill);
+    graphics_fill_rect(ctx, GRect(k_x, r.origin.y + inset, you_x - k_x, h - 2 * inset),
+                       2, GCornersAll);
+  }
+
+  // You.
+  graphics_context_set_fill_color(ctx, GColorWhite);
+  graphics_fill_circle(ctx, GPoint(you_x, cy), you_r);
+  graphics_context_set_stroke_color(ctx, GColorBlack);
+  graphics_draw_circle(ctx, GPoint(you_x, cy), you_r + 1);
+
+  // The stalker, drawn last so a catch covers you.
+  ui_draw_stalker(ctx, GPoint(k_x, cy), h / 2, GColorBlack,
+                  live ? ui_stalker() : ui_faint());
+
+  // Gap in meters: inside the lit gap when it fits, else in the dark behind.
+  char label[8];
+  snprintf(label, sizeof(label), "%ldm", (long)lead);
+  int16_t label_w = ui_text_width(label, l->meter_font, r.size.w);
+  int16_t gap_left = k_x + h / 2 + 1;
+  int16_t gap_right = you_x - you_r - 2;
+  int16_t text_y = cy - (UI_LARGE ? 13 : 10);
+  if (gap_right - gap_left >= label_w + 2) {
+    ui_text(ctx, label, l->meter_font,
+            GRect(gap_left, text_y, gap_right - gap_left, h + 4),
+            GTextAlignmentCenter, ui_text_on(fill));
+  } else if (k_x - h / 2 - r.origin.x >= label_w + 2) {
+    ui_text(ctx, label, l->meter_font,
+            GRect(r.origin.x, text_y, k_x - h / 2 - 2 - r.origin.x, h + 4),
+            GTextAlignmentRight, ui_dim());
+  }
+}
+
+// Context row: text, and the heart rate when there is one. Text and heart
+// rate share the row (left / right) on rectangular screens and sit together,
+// centered, on round ones.
+static void draw_info(GContext *ctx, const RunLayout *l, const char *text,
+                      GColor text_color, uint8_t bpm, GColor heart_color) {
+  GRect box = GRect(l->info.origin.x + l->pad, l->info.origin.y,
+                    l->info.size.w - 2 * l->pad, l->info.size.h);
+#if UI_HAS_HR
+  if (bpm > 0) {
+    char hr[8];
+    snprintf(hr, sizeof(hr), "%u", bpm);
+    int16_t hr_w = ui_text_width(hr, l->info_font, box.size.w) + 2;
+    int16_t heart_w = l->heart_px + 3;
+    int16_t text_w = ui_text_width(text, l->info_font, box.size.w);
+    int16_t x; // where the heart rate starts
+    if (UI_ROUND || !text_w) {
+      int16_t spacer = text_w ? 8 : 0;
+      x = box.origin.x + (box.size.w - text_w - spacer - heart_w - hr_w) / 2;
+      ui_text(ctx, text, l->info_font, GRect(x, box.origin.y, text_w + 2, box.size.h),
+              GTextAlignmentLeft, text_color);
+      x += text_w + spacer;
+    } else {
+      x = box.origin.x + box.size.w - hr_w - heart_w;
+      ui_text(ctx, text, l->info_font,
+              GRect(box.origin.x, box.origin.y, x - box.origin.x - 6, box.size.h),
+              GTextAlignmentLeft, text_color);
+    }
+    ui_draw_heart(ctx, GPoint(x, box.origin.y + (UI_LARGE ? 11 : 8)), l->heart_px,
+                  heart_color);
+    ui_text(ctx, hr, l->info_font, GRect(x + heart_w, box.origin.y, hr_w, box.size.h),
+            GTextAlignmentLeft, heart_color);
+    return;
+  }
+#endif
+  (void)bpm;
+  (void)heart_color;
+  ui_text(ctx, text, l->info_font, box, GTextAlignmentCenter, text_color);
+}
+
+static void draw_band(GContext *ctx, const RunLayout *l, GColor bg, const char *text) {
+  GRect band = l->band;
+  if (UI_ROUND) {
+    // Keep the text in the visible top of the band; the circle clips below.
+    ui_band(ctx, band, bg, NULL, l->band_font, l->band_px);
+    ui_band(ctx, GRect(band.origin.x, band.origin.y, band.size.w, 20), bg, text,
+            l->band_font, l->band_px);
+  } else {
+    ui_band(ctx, band, bg, text, l->band_font, l->band_px);
+  }
+  if (gcolor_equal(bg, GColorBlack)) {
+    // A black band on a black screen still needs an edge.
+    graphics_context_set_stroke_color(ctx, ui_faint());
+    graphics_draw_line(ctx, band.origin,
+                       GPoint(band.origin.x + band.size.w, band.origin.y));
+  }
+}
+
+// --- Status --------------------------------------------------------------
+
+// Band colors. On black-and-white watches calm states are black and anything
+// that needs attention inverts to white.
+#define BAND_CALM PBL_IF_COLOR_ELSE(GColorDarkGray, GColorBlack)
+#define BAND_GOOD PBL_IF_COLOR_ELSE(GColorGreen, GColorBlack)
+#define BAND_WARN PBL_IF_COLOR_ELSE(GColorYellow, GColorWhite)
+#define BAND_BAD PBL_IF_COLOR_ELSE(GColorRed, GColorWhite)
+
+static const char *status_for(const RunView *v, GColor *bg) {
+  switch (v->state) {
+  case RUN_IDLE:
+    *bg = ui_accent();
+    return "SELECT TO START";
+  case RUN_PAUSED:
+    *bg = GColorWhite;
+    return run_session_is_auto_paused() ? "AUTO-PAUSED" : "PAUSED";
+  case RUN_COMPLETE:
+    *bg = BAND_CALM;
+    return "FINISHED";
+  case RUN_ACTIVE:
+  default:
+    break;
+  }
+
+  if (!v->chasing) {
+    // A plan step without a pace target: speak to the heart rate, if any.
+    if (UI_HAS_HR && v->segment && v->segment->target_type == SEG_TARGET_HR &&
+        v->bpm > 0) {
+      if (v->bpm > v->hr_hi) {
+        *bg = BAND_BAD;
+        return "EASE OFF";
+      }
+      if (v->bpm < v->hr_lo) {
+        *bg = BAND_WARN;
+        return "PICK IT UP";
+      }
+      *bg = BAND_GOOD;
+      return "IN THE ZONE";
+    }
+    *bg = BAND_CALM;
+    return v->segment ? plan_segment_label_caps(v->segment->label) : "RUNNING";
+  }
+
+  if (!v->fresh) {
+    *bg = BAND_CALM;
+    if (!v->pace->has_pace) {
+      return v->stats->elapsed_seconds < GPS_ACQUIRE_GRACE_SEC ? "ACQUIRING GPS"
+                                                               : "NO GPS SIGNAL";
+    }
+    return "GPS LOST";
+  }
+
+  if (v->pace->distance_from_killer <= 0) {
+    *bg = BAND_BAD;
+    return v->theme->caught_message;
+  }
+
+  switch (v->pace->state) {
+  case PACE_AHEAD:
+    *bg = BAND_GOOD;
+    return v->theme->ahead_message;
+  case PACE_BEHIND:
+    *bg = BAND_WARN;
+    return v->theme->behind_message;
+  case PACE_DANGER:
+    *bg = BAND_BAD;
+    return v->theme->behind_message;
+  default:
+    *bg = BAND_CALM;
+    return "ON PACE";
+  }
+}
+
+// --- Screens -------------------------------------------------------------
+
+static void target_text(const RunView *v, char *buffer, size_t size) {
+  const char *unit = settings_unit_suffix();
+  if (v->segment) {
+    char lo[8], hi[8];
+    switch (v->segment->target_type) {
+    case SEG_TARGET_PACE:
+      settings_format_pace(lo, sizeof(lo), (int32_t)v->segment->target_lo);
+      settings_format_pace(hi, sizeof(hi), (int32_t)v->segment->target_hi);
+      snprintf(buffer, size, "TARGET %s-%s", lo, hi);
+      return;
+    case SEG_TARGET_HR:
+      snprintf(buffer, size, "ZONE %u-%u BPM", v->segment->target_lo,
+               v->segment->target_hi);
+      return;
+    default:
+      snprintf(buffer, size, "%s · ANY PACE", plan_segment_label_caps(v->segment->label));
+      return;
+    }
+  }
+  char target[8];
+  settings_format_pace(target, sizeof(target), v->pace->target_pace_sec_per_km);
+  snprintf(buffer, size, "TARGET %s %s", target, unit);
+}
+
+// What one frame of the ready or live screen says, region by region.
+typedef struct {
+  char top_left[24];
+  char top_right[16]; // empty: top_left is centered
+  GColor top_color;
+  char hero[8];
+  GColor hero_color;
+  char sub[32];
+  GColor sub_color;
+  bool meter_live;
+  char info[32];
+  GColor info_color;
+  uint8_t bpm; // heart rate for the context row, 0 for none
+} RunFrame;
+
+// "2/3 RUN 4:05": the plan step and what's left of it.
+static void step_text(char *buffer, size_t size, const PlanSegment *seg, uint8_t index,
+                      uint32_t remaining) {
+  const RunPlan *plan = plan_store_get(run_session_pending_plan_index());
+  char left[12];
+  format_remaining(left, sizeof(left), seg, remaining);
+  snprintf(buffer, size, "%u/%u %s %s", index + 1, plan ? plan->segment_count : 0,
+           plan_segment_label_caps(seg->label), left);
+}
+
+// Ready: who's hunting you, the pace to hold, and the head start.
+static void compose_ready(const RunView *v, RunFrame *f) {
+  snprintf(f->top_left, sizeof(f->top_left), "%s", v->theme->stalker_name);
+  f->top_color = ui_accent();
+  f->hero_color = GColorWhite;
+  f->sub_color = ui_dim();
+  f->meter_live = true;
+  f->info_color = ui_dim();
+  if (!v->planned) {
+    settings_format_pace(f->hero, sizeof(f->hero), v->pace->target_pace_sec_per_km);
+    snprintf(f->sub, sizeof(f->sub), "TARGET PACE %s", settings_unit_suffix());
+    snprintf(f->info, sizeof(f->info), "UP/DOWN to adjust");
+    return;
+  }
+  if (v->chasing) {
+    settings_format_pace(f->hero, sizeof(f->hero), v->pace->target_pace_sec_per_km);
+  } else {
+    snprintf(f->hero, sizeof(f->hero), "--:--");
+  }
+  snprintf(f->sub, sizeof(f->sub), "%s", s_plan_name);
+  if (v->segment) {
+    step_text(f->info, sizeof(f->info), v->segment, 0, v->segment->end_value);
+  }
+}
+
+// Live: time and distance, your pace (or heart rate on a heart-rate step),
+// the target, then the plan step, ghost rival or average pace.
+static void compose_running(const RunView *v, RunFrame *f) {
+  ui_format_elapsed(f->top_left, sizeof(f->top_left), v->stats->elapsed_seconds);
+  format_distance(f->top_right, sizeof(f->top_right), v->stats->distance_meters);
+  f->top_color = GColorWhite;
+
+  f->hero_color = GColorWhite;
+  if (v->hr_hero) {
+    snprintf(f->hero, sizeof(f->hero), "%u", v->bpm);
+    f->hero_color = hr_color(v);
+  } else if (v->fresh && v->state == RUN_ACTIVE) {
+    settings_format_pace(f->hero, sizeof(f->hero), v->pace->current_pace_sec_per_km);
+    if (v->chasing) {
+      f->hero_color = ui_pace_color(v->pace->state);
+    }
+  } else {
+    snprintf(f->hero, sizeof(f->hero), "--:--");
+    f->hero_color = ui_faint();
+  }
+
+  f->sub_color = ui_dim();
+  if (v->state == RUN_PAUSED) {
+    snprintf(f->sub, sizeof(f->sub), "SELECT to resume");
+  } else {
+    target_text(v, f->sub, sizeof(f->sub));
+    if (s_target_flash_until > v->stats->elapsed_seconds) {
+      f->sub_color = ui_accent();
+    }
+  }
+
+  f->meter_live = v->chasing && v->fresh && v->state == RUN_ACTIVE;
+
+  f->info_color = GColorWhite;
+  if (v->state == RUN_PAUSED) {
+    snprintf(f->info, sizeof(f->info), "BACK to finish");
+    f->info_color = ui_dim();
+  } else if (v->planned && v->segment) {
+    const PlanProgress *progress = run_session_get_progress();
+    step_text(f->info, sizeof(f->info), v->segment, progress->segment_index,
+              plan_progress_remaining(progress));
+  } else if (s_rival_active) {
+    snprintf(f->info, sizeof(f->info), "%s", s_rival_buffer);
+    f->info_color = ui_accent();
+  } else if (v->stats->avg_pace_sec_per_km > 0) {
+    char avg[8];
+    settings_format_pace(avg, sizeof(avg), (int32_t)v->stats->avg_pace_sec_per_km);
+    snprintf(f->info, sizeof(f->info), "AVG %s", avg);
+    f->info_color = ui_dim();
+  }
+  // On a heart-rate step the hero is already the heart rate.
+  f->bpm = v->hr_hero ? 0 : v->bpm;
+}
+
+static void draw_frame(GContext *ctx, const RunLayout *l, const RunView *v) {
+  RunFrame f;
+  memset(&f, 0, sizeof(f));
+  if (v->state == RUN_IDLE) {
+    compose_ready(v, &f);
+  } else {
+    compose_running(v, &f);
+  }
+  draw_top(ctx, l, f.top_left, f.top_right, f.top_color);
+  ui_text(ctx, f.hero, l->hero_font, l->hero, GTextAlignmentCenter, f.hero_color);
+  ui_text(ctx, f.sub, l->sub_font, l->sub, GTextAlignmentCenter, f.sub_color);
+  draw_meter(ctx, l, v->pace->distance_from_killer, f.meter_live);
+  draw_info(ctx, l, f.info, f.info_color, f.bpm, hr_color(v));
+  GColor bg;
+  const char *status = status_for(v, &bg);
+  draw_band(ctx, l, bg, status);
+}
+
+static void draw_stat(GContext *ctx, GRect cell, const char *label, const char *value,
+                      const char *label_font, const char *value_font,
+                      int16_t label_h, GTextAlignment align) {
+  ui_text(ctx, label, label_font, GRect(cell.origin.x, cell.origin.y, cell.size.w, label_h),
+          align, ui_dim());
+  ui_text(ctx, value, value_font,
+          GRect(cell.origin.x, cell.origin.y + label_h - 4, cell.size.w,
+                cell.size.h - label_h + 4),
+          align, GColorWhite);
+}
+
+static void draw_summary(GContext *ctx, GRect b, const RunLayout *l, const RunView *v) {
+  const RunStats *stats = v->stats;
+  // Only a run the stalker actually chased gets a verdict.
+  bool has_pace = v->pace->has_pace && v->pace->chased;
+  bool escaped = has_pace && v->pace->distance_from_killer > 0;
+
+  bool round = UI_ROUND;
+  bool large = UI_LARGE;
+  int16_t band_h = round ? 54 : (large ? 44 : 36);
+
+  GColor bg = ui_accent();
+  const char *verdict = "FINISHED";
+  if (has_pace) {
+    bg = escaped ? BAND_GOOD : BAND_BAD;
+    verdict = escaped ? v->theme->escape_message : v->theme->caught_message;
+  }
+#if !defined(PBL_COLOR)
+  bg = GColorWhite;
+#endif
+  if (round) {
+    // The top of the circle is narrow: a smaller verdict, set low in the band.
+    ui_band(ctx, GRect(0, 0, b.size.w, band_h), bg, NULL, FONT_KEY_GOTHIC_24_BOLD, 24);
+    ui_band(ctx, GRect(0, 20, b.size.w, band_h - 20), bg, verdict, FONT_KEY_GOTHIC_24_BOLD,
+            24);
+  } else {
+    ui_band(ctx, GRect(0, 0, b.size.w, band_h), bg, verdict, FONT_KEY_GOTHIC_28_BOLD, 28);
+  }
+
+  char line[40];
+  if (!has_pace) {
+    snprintf(line, sizeof(line), "%s",
+             s_plan_name[0] ? s_plan_name : (v->pace->has_pace ? "Run complete" : "No GPS pace"));
+  } else if (escaped) {
+    snprintf(line, sizeof(line), "%ldm lead · closest %ldm",
+             (long)v->pace->distance_from_killer, (long)v->pace->closest_call);
+  } else {
+    snprintf(line, sizeof(line), "%s got you", v->theme->stalker_name);
+  }
+  int16_t line_y = band_h + (round ? 0 : 2);
+  ui_text(ctx, line, large ? FONT_KEY_GOTHIC_18_BOLD : FONT_KEY_GOTHIC_14_BOLD,
+          GRect(round ? 18 : 2, line_y, b.size.w - (round ? 36 : 4), 20),
+          GTextAlignmentCenter, ui_dim());
+
+  // Stats grid: time, distance, average pace, and average heart rate if known.
+  char values[4][12];
+  const char *labels[4] = {"TIME", "DISTANCE", "AVG PACE", "AVG HR"};
+  ui_format_elapsed(values[0], sizeof(values[0]), stats->elapsed_seconds);
+  format_distance(values[1], sizeof(values[1]), stats->distance_meters);
+  if (stats->avg_pace_sec_per_km > 0) {
+    settings_format_pace(values[2], sizeof(values[2]), (int32_t)stats->avg_pace_sec_per_km);
+  } else {
+    snprintf(values[2], sizeof(values[2]), "--:--");
+  }
+  int cells = 3;
+  if (UI_HAS_HR && stats->avg_hr_bpm > 0) {
+    snprintf(values[3], sizeof(values[3]), "%lu", (unsigned long)stats->avg_hr_bpm);
+    cells = 4;
+  }
+
+  const char *label_font = large ? FONT_KEY_GOTHIC_18_BOLD : FONT_KEY_GOTHIC_14_BOLD;
+  const char *value_font = large ? FONT_KEY_GOTHIC_28_BOLD : FONT_KEY_GOTHIC_24_BOLD;
+  int16_t label_h = large ? 20 : 16;
+  int16_t cell_h = large ? 52 : 42;
+  int16_t grid_y = line_y + (large ? 26 : 20);
+  int16_t inset = round ? 20 : 6;
+  int16_t col_w = (b.size.w - 2 * inset) / 2;
+  for (int i = 0; i < cells; i++) {
+    GTextAlignment align = round ? GTextAlignmentCenter
+                                 : (i % 2 ? GTextAlignmentRight : GTextAlignmentLeft);
+    draw_stat(ctx, GRect(inset + (i % 2) * col_w, grid_y + (i / 2) * cell_h, col_w, cell_h),
+              labels[i], values[i], label_font, value_font, label_h, align);
+  }
+
+  if (!round) {
+    int16_t hint_h = large ? 26 : 20;
+    ui_text(ctx, "SELECT to finish", large ? FONT_KEY_GOTHIC_18 : FONT_KEY_GOTHIC_14,
+            GRect(0, b.size.h - hint_h, b.size.w, hint_h), GTextAlignmentCenter,
+            ui_dim());
+  }
+}
+
+static void canvas_update(Layer *layer, GContext *ctx) {
+  GRect b = layer_get_bounds(layer);
+  graphics_context_set_fill_color(ctx, GColorBlack);
+  graphics_fill_rect(ctx, b, 0, GCornerNone);
+
+  RunLayout l = layout_for(b);
+  RunView v = view_now();
+
+  if (s_show_summary && v.state == RUN_COMPLETE) {
+    draw_summary(ctx, b, &l, &v);
+  } else {
+    draw_frame(ctx, &l, &v);
+  }
+}
+
+// --- Lifecycle -------------------------------------------------------------
+
+// The chase heartbeat: silent when safe, the stalker's pulse when you fall
+// behind, its frantic beat when it's about to catch you. Only while there is a
+// live pace to judge, and re-armed only when the level changes.
+static void update_heartbeat(const RunView *v) {
+  HbMode want = HB_OFF;
+  if (v->state == RUN_ACTIVE && v->chasing && v->fresh) {
+    if (v->pace->state == PACE_DANGER) {
+      want = HB_RAPID;
+    } else if (v->pace->state == PACE_BEHIND) {
+      want = HB_SOFT;
+    }
+  }
+  if (want == s_hb_mode) {
+    return;
+  }
+  s_hb_mode = want;
+  if (want == HB_OFF) {
+    haptic_stop_heartbeat();
+  } else {
+    haptic_start_heartbeat(want == HB_RAPID);
+  }
+}
 
 static void tick_handler(struct tm *tick_time, TimeUnits units_changed);
-static void select_click_handler(ClickRecognizerRef recognizer, void *context);
-static void up_click_handler(ClickRecognizerRef recognizer, void *context);
-static void down_click_handler(ClickRecognizerRef recognizer, void *context);
-static void select_long_click_handler(ClickRecognizerRef recognizer, void *context);
-static void back_click_handler(ClickRecognizerRef recognizer, void *context);
-static void stop_run_with_summary(void);
 
 static void subscribe_tick(void) {
   if (!s_tick_subscribed) {
@@ -65,342 +710,18 @@ static void unsubscribe_tick(void) {
   }
 }
 
-static void click_config_provider(void *context) {
-  window_single_click_subscribe(BUTTON_ID_SELECT, select_click_handler);
-  window_single_click_subscribe(BUTTON_ID_UP, up_click_handler);
-  window_single_click_subscribe(BUTTON_ID_DOWN, down_click_handler);
-  window_single_click_subscribe(BUTTON_ID_BACK, back_click_handler);
-  window_long_click_subscribe(BUTTON_ID_SELECT, 1000, select_long_click_handler, NULL);
-}
-
-static void format_elapsed(char *buffer, size_t size, uint32_t seconds) {
-  uint32_t hours = seconds / 3600;
-  uint32_t mins = (seconds % 3600) / 60;
-  uint32_t secs = seconds % 60;
-  if (hours > 0) {
-    snprintf(buffer, size, "%lu:%02lu:%02lu", (unsigned long)hours,
-             (unsigned long)mins, (unsigned long)secs);
-  } else {
-    snprintf(buffer, size, "%lu:%02lu", (unsigned long)mins, (unsigned long)secs);
-  }
-}
-
-// Traffic-light feedback by pace state; white on black-and-white watches.
-static GColor pace_state_color(PaceState st) {
-#if defined(PBL_COLOR)
-  switch (st) {
-  case PACE_AHEAD:
-    return GColorGreen;
-  case PACE_BEHIND:
-    return GColorYellow;
-  case PACE_DANGER:
-    return GColorRed;
-  default:
-    return GColorWhite;
-  }
-#else
-  (void)st;
-  return GColorWhite;
-#endif
-}
-
-// Killer bar uses the active stalker's colors: its primary hue while you're
-// safe, yellow when behind, its danger hue when you're about to be caught.
-static GColor killer_bar_color(PaceState st) {
-#if defined(PBL_COLOR)
-  switch (st) {
-  case PACE_DANGER:
-    return themes_get_danger_color(themes_get_current());
-  case PACE_BEHIND:
-    return GColorYellow;
-  default:
-    return accent_get_color();
-  }
-#else
-  (void)st;
-  return GColorWhite;
-#endif
-}
-
-// "Distance from killer": a lead bar that empties as the stalker closes in.
-static void killer_bar_update(Layer *layer, GContext *ctx) {
-  GRect b = layer_get_bounds(layer);
-  const PaceData *pace = pace_engine_get_data();
-
-  int32_t dist = pace->distance_from_killer;
-  if (dist < 0) {
-    dist = 0;
-  }
-  if (dist > 200) {
-    dist = 200;
-  }
-  int fill_w = (b.size.w * (int)dist) / 200;
-
-  graphics_context_set_stroke_color(ctx, GColorWhite);
-  graphics_draw_rect(ctx, GRect(0, 0, b.size.w, b.size.h));
-
-  graphics_context_set_fill_color(ctx, killer_bar_color(pace->state));
-  if (fill_w > 2) {
-    graphics_fill_rect(ctx, GRect(1, 1, fill_w - 2, b.size.h - 2), 0, GCornerNone);
-  }
-}
-
-static TextLayer *make_run_label(Layer *parent, GRect frame, const char *font_key) {
-  TextLayer *t = text_layer_create(frame);
-  text_layer_set_font(t, fonts_get_system_font(font_key));
-  text_layer_set_text_alignment(t, GTextAlignmentCenter);
-  text_layer_set_background_color(t, GColorClear);
-  text_layer_set_text_color(t, GColorWhite);
-  layer_add_child(parent, text_layer_get_layer(t));
-  return t;
-}
-
-// The chase heartbeat: silent when safe, the stalker's pulse when you fall
-// behind, its frantic danger beat when you're about to be caught. Re-armed
-// only when the level changes so the timer never thrashes.
-static void update_heartbeat(RunState state, PaceState ps) {
-  HbMode want = HB_OFF;
-  if (state == RUN_ACTIVE) {
-    if (ps == PACE_DANGER) {
-      want = HB_RAPID;
-    } else if (ps == PACE_BEHIND) {
-      want = HB_SOFT;
-    }
-  }
-
-  if (want == s_hb_mode) {
+void run_window_update(void) {
+  if (!s_window || !s_canvas) {
     return;
   }
-  s_hb_mode = want;
-
-  if (want == HB_OFF) {
-    haptic_stop_heartbeat();
-  } else {
-    haptic_start_heartbeat(want == HB_RAPID);
-  }
+  RunView v = view_now();
+  update_heartbeat(&v);
+  layer_mark_dirty(s_canvas);
 }
 
 void run_window_show_summary(void) {
   s_show_summary = true;
   unsubscribe_tick();
-  run_window_update();
-}
-
-void run_window_update(void) {
-  if (!s_window || !s_pace_layer) {
-    return;
-  }
-
-  const PaceData *pace = pace_engine_get_data();
-  const RunStats *stats = run_state_get_stats();
-  const AppSettings *settings = settings_get();
-  RunState state = run_state_get();
-
-  update_heartbeat(state, pace->state);
-
-  if (s_show_summary && state == RUN_COMPLETE) {
-    const ThemeConfig *theme = themes_get_current_config();
-    char pace_str[12];
-    layer_set_hidden(s_killer_bar, true);
-    int32_t target = pace_engine_get_data()->target_pace_sec_per_km;
-    uint32_t escape_threshold = (uint32_t)(target + PACE_TOLERANCE_DANGER);
-
-    // Verdict: did we keep ahead of the killer? (neutral when no GPS data)
-    bool has_pace = stats->avg_pace_sec_per_km > 0;
-    bool escaped = has_pace && stats->avg_pace_sec_per_km <= escape_threshold;
-
-    const char *verdict = "Summary";
-    if (has_pace) {
-      verdict = escaped ? theme->escape_message : theme->caught_message;
-    }
-    text_layer_set_text(s_pace_label, verdict);
-#if defined(PBL_COLOR)
-    GColor verdict_color =
-        !has_pace ? GColorWhite : (escaped ? GColorGreen : GColorRed);
-    text_layer_set_text_color(s_pace_label, verdict_color);
-#endif
-
-    // Hero stat: elapsed time.
-    format_elapsed(s_pace_buffer, sizeof(s_pace_buffer), stats->elapsed_seconds);
-    text_layer_set_text(s_pace_layer, s_pace_buffer);
-    text_layer_set_text_color(s_pace_layer, GColorWhite);
-
-    // Distance, then average pace, then average HR -- one per line.
-    settings_format_distance(s_hr_buffer, sizeof(s_hr_buffer),
-                             stats->distance_meters);
-    layer_set_hidden(text_layer_get_layer(s_hr_layer), false);
-    text_layer_set_text(s_hr_layer, s_hr_buffer);
-
-    settings_format_pace(pace_str, sizeof(pace_str), stats->avg_pace_sec_per_km);
-    // settings_format_pace already converts to the display unit; label it to
-    // match (per mile in miles mode, not a hardcoded "/km").
-    const char *pace_unit = (settings->units == UNITS_MI) ? "/mi" : "/km";
-    snprintf(s_stats_buffer, sizeof(s_stats_buffer), "%s %s", pace_str, pace_unit);
-    text_layer_set_text(s_stats_layer, s_stats_buffer);
-
-    if (stats->avg_hr_bpm > 0) {
-      snprintf(s_segment_buffer, sizeof(s_segment_buffer), "Avg HR %lu",
-               (unsigned long)stats->avg_hr_bpm);
-    } else {
-      s_segment_buffer[0] = '\0';
-    }
-    text_layer_set_text(s_segment_layer, s_segment_buffer);
-
-    text_layer_set_text(s_status_layer, "SELECT to exit");
-    return;
-  }
-
-  layer_set_hidden(s_killer_bar, false);
-  layer_mark_dirty(s_killer_bar);
-
-  // Live pace is "fresh" only if we've received one this run and it's recent.
-  bool pace_fresh = s_live_pace &&
-                    (stats->elapsed_seconds - s_last_pace_sec <= PACE_STALE_SEC);
-
-  char current[8], target[8];
-  if (pace_fresh) {
-    settings_format_pace(current, sizeof(current), pace->current_pace_sec_per_km);
-  } else {
-    snprintf(current, sizeof(current), "--:--");
-  }
-  settings_format_pace(target, sizeof(target), pace->target_pace_sec_per_km);
-  snprintf(s_pace_buffer, sizeof(s_pace_buffer), "%s / %s", current, target);
-  text_layer_set_text(s_pace_layer, s_pace_buffer);
-  text_layer_set_text_color(s_pace_layer,
-                            pace_fresh ? pace_state_color(pace->state) : GColorWhite);
-
-  if (watch_heart_rate_available()) {
-    uint8_t bpm = watch_heart_rate();
-    uint8_t hr_lo = settings->hr_zone_lo;
-    uint8_t hr_hi = settings->hr_zone_hi;
-
-    if (run_session_is_planned()) {
-      const PlanProgress *progress = run_session_get_progress();
-      const PlanSegment *segment = plan_progress_current_segment(progress);
-      if (segment && segment->target_type == SEG_TARGET_HR) {
-        hr_lo = (uint8_t)segment->target_lo;
-        hr_hi = (uint8_t)segment->target_hi;
-      }
-    }
-
-    if (bpm > 0) {
-      snprintf(s_hr_buffer, sizeof(s_hr_buffer), "HR %u (%u-%u)", bpm, hr_lo, hr_hi);
-      layer_set_hidden(text_layer_get_layer(s_hr_layer), false);
-#if defined(PBL_COLOR)
-      GColor hr_color = GColorWhite;
-      if (bpm > hr_hi) {
-        hr_color = GColorRed; // working too hard
-      } else if (bpm < hr_lo) {
-        hr_color = GColorCyan; // below target zone
-      }
-      text_layer_set_text_color(s_hr_layer, hr_color);
-#endif
-    } else {
-      snprintf(s_hr_buffer, sizeof(s_hr_buffer), " ");
-      layer_set_hidden(text_layer_get_layer(s_hr_layer), true);
-    }
-  } else {
-    snprintf(s_hr_buffer, sizeof(s_hr_buffer), " ");
-    layer_set_hidden(text_layer_get_layer(s_hr_layer), true);
-  }
-  text_layer_set_text(s_hr_layer, s_hr_buffer);
-
-  char elapsed[12];
-  char dist[16];
-  format_elapsed(elapsed, sizeof(elapsed), stats->elapsed_seconds);
-  settings_format_distance(dist, sizeof(dist), stats->distance_meters);
-  snprintf(s_stats_buffer, sizeof(s_stats_buffer), "%s  %s", elapsed, dist);
-  text_layer_set_text(s_stats_layer, s_stats_buffer);
-
-  if (s_rival_active) {
-    // A rival (ghost/segment) takes over the segment line.
-    text_layer_set_text(s_segment_layer, s_rival_buffer);
-#if defined(PBL_COLOR)
-    text_layer_set_text_color(s_segment_layer, accent_get_color());
-#endif
-  } else if (run_session_is_planned()) {
-    const PlanProgress *progress = run_session_get_progress();
-    const PlanSegment *segment = plan_progress_current_segment(progress);
-    if (segment) {
-      uint32_t remaining = plan_progress_remaining(progress);
-      if (segment->end_type == SEG_END_DURATION) {
-        snprintf(s_segment_buffer, sizeof(s_segment_buffer), "%s  %lus left",
-                 plan_segment_label_name(segment->label), (unsigned long)remaining);
-      } else {
-        snprintf(s_segment_buffer, sizeof(s_segment_buffer), "%s  %lum left",
-                 plan_segment_label_name(segment->label), (unsigned long)remaining);
-      }
-      text_layer_set_text(s_segment_layer, s_segment_buffer);
-#if defined(PBL_COLOR)
-      text_layer_set_text_color(s_segment_layer, GColorWhite);
-#endif
-    }
-  } else {
-    text_layer_set_text(s_segment_layer, "");
-  }
-
-  const ThemeConfig *theme = themes_get_current_config();
-  const char *status = "";
-#if defined(PBL_COLOR)
-  GColor status_color = GColorWhite;
-#endif
-  switch (state) {
-  case RUN_IDLE:
-    status = "SELECT to start";
-    break;
-  case RUN_ACTIVE:
-    if (!pace_fresh) {
-      // No live GPS pace: say so honestly instead of voicing a faked chase.
-      if (!s_live_pace) {
-        status = (stats->elapsed_seconds < GPS_ACQUIRE_GRACE_SEC)
-                     ? "Acquiring GPS"
-                     : "No GPS signal";
-      } else {
-        status = "GPS lost";
-      }
-      break;
-    }
-    // Speak in the theme's voice based on how the chase is going.
-    switch (pace->state) {
-    case PACE_AHEAD:
-      status = theme->ahead_message; // e.g. "OUTRUNNING!"
-#if defined(PBL_COLOR)
-      status_color = GColorGreen;
-#endif
-      break;
-    case PACE_BEHIND:
-      status = theme->behind_message; // e.g. "IT'S GAINING!"
-#if defined(PBL_COLOR)
-      status_color = GColorYellow;
-#endif
-      break;
-    case PACE_DANGER:
-      status = theme->behind_message;
-#if defined(PBL_COLOR)
-      status_color = GColorRed;
-#endif
-      break;
-    default:
-      status = "On pace";
-      break;
-    }
-    break;
-  case RUN_PAUSED:
-    status = run_session_is_auto_paused() ? "Auto-paused" : "Paused";
-    break;
-  case RUN_COMPLETE:
-    status = "Complete";
-    break;
-  }
-  text_layer_set_text(s_status_layer, status);
-#if defined(PBL_COLOR)
-  text_layer_set_text_color(s_status_layer, status_color);
-#endif
-}
-
-void run_window_note_live_pace(void) {
-  s_live_pace = true;
-  s_last_pace_sec = run_state_get_stats()->elapsed_seconds;
   run_window_update();
 }
 
@@ -410,9 +731,7 @@ void run_window_show_segment_alert(const char *segment_name, const char *rival_n
   s_rival_active = true;
   snprintf(s_rival_buffer, sizeof(s_rival_buffer), "vs %s",
            rival_name ? rival_name : "Rival");
-  // Jump scare only when the rival first appears AND the run window is live
-  // with an active/paused run. Otherwise a segment/ghost message that arrives
-  // while you're in another window (or not running) would buzz out of nowhere.
+  // Jump scare only when the rival first appears during a live run here.
   if (!was_active && s_window && run_session_is_active()) {
     haptic_jump_scare();
   }
@@ -425,197 +744,153 @@ void run_window_hide_segment_alert(void) {
 }
 
 static void tick_handler(struct tm *tick_time, TimeUnits units_changed) {
-  if (!(units_changed & SECOND_UNIT)) {
+  (void)tick_time;
+  if (!(units_changed & SECOND_UNIT) || run_state_get() != RUN_ACTIVE) {
     return;
   }
+  run_state_tick();
+  run_session_tick();
+  if (run_state_get() == RUN_COMPLETE) {
+    run_window_show_summary(); // a plan just finished
+    return;
+  }
+  run_window_update();
+}
 
-  RunState before = run_state_get();
-  if (before == RUN_ACTIVE) {
-    run_state_tick();
-    run_session_tick();
-
-    if (run_state_get() == RUN_COMPLETE) {
-      run_window_show_summary();
-      return;
-    }
-    run_window_update();
+static void start_run(void) {
+  bool started = run_session_get_type() == SESSION_PLANNED
+                     ? run_session_start_planned(run_session_pending_plan_index())
+                     : run_session_start_quick();
+  if (started) {
+    s_show_summary = false;
+    s_rival_active = false;
+    subscribe_tick();
   }
 }
 
-static void stop_run_with_summary(void) {
+static void pause_run(void) {
+  run_session_pause();
+  run_window_update();
+}
+
+static void resume_run(void) {
+  run_session_resume();
+  run_window_update();
+}
+
+static void finish_run(void) {
   run_state_stop();
   run_session_stop();
   run_window_show_summary();
 }
 
-static void select_click_handler(ClickRecognizerRef recognizer, void *context) {
-  RunState state = run_state_get();
+// Leave the run screen from the ready or summary state.
+static void close_window(void) {
+  run_state_reset();
+  run_session_init();
+  s_show_summary = false;
+  window_stack_pop(true);
+}
 
-  switch (state) {
+static void select_click_handler(ClickRecognizerRef recognizer, void *context) {
+  switch (run_state_get()) {
   case RUN_IDLE:
-    if (run_session_get_type() == SESSION_PLANNED) {
-      run_session_start_planned(run_session_pending_plan_index());
-    } else {
-      run_session_start_quick();
-    }
-    s_show_summary = false;
-    subscribe_tick();
+    start_run();
     break;
   case RUN_ACTIVE:
-    run_state_pause();
-    watch_heart_rate_stop();
-    run_session_reset_auto_pause(); // manual pause overrides auto-pause
-    comm_send_command(CMD_PAUSE);
+    pause_run();
     break;
   case RUN_PAUSED:
-    run_state_resume();
-    watch_heart_rate_start();
-    run_session_reset_auto_pause(); // manual resume clears any auto-pause
-    comm_send_command(CMD_RESUME);
+    resume_run();
     break;
   case RUN_COMPLETE:
-    run_state_reset();
-    run_session_init();
-    s_show_summary = false;
-    window_stack_pop(true);
+    close_window();
     return;
-  default:
-    break;
   }
-
   run_window_update();
 }
 
 static void select_long_click_handler(ClickRecognizerRef recognizer, void *context) {
   RunState state = run_state_get();
   if (state == RUN_ACTIVE || state == RUN_PAUSED) {
-    stop_run_with_summary();
+    finish_run();
   }
 }
 
+// BACK never ends a live run by accident: the first press pauses (or holds an
+// auto-pause), a press while paused finishes. From the ready and summary
+// screens it leaves.
 static void back_click_handler(ClickRecognizerRef recognizer, void *context) {
-  RunState state = run_state_get();
-
-  if (state == RUN_ACTIVE || state == RUN_PAUSED) {
-    stop_run_with_summary();
+  switch (run_state_get()) {
+  case RUN_ACTIVE:
+    pause_run();
+    return;
+  case RUN_PAUSED:
+    if (run_session_is_auto_paused()) {
+      pause_run();
+    } else {
+      finish_run();
+    }
+    return;
+  default:
+    close_window();
     return;
   }
+}
 
-  if (state == RUN_COMPLETE) {
-    run_state_reset();
-    run_session_init();
-    s_show_summary = false;
+static void adjust_target(int direction) {
+  if (run_session_is_planned() || run_state_get() == RUN_COMPLETE) {
+    return;
   }
-
-  window_stack_pop(true);
+  int32_t step = settings_pace_step_to_sec_per_km(direction * PACE_ADJUST_STEP_SEC);
+  pace_engine_adjust_target(step);
+  int32_t target = pace_engine_get_data()->target_pace_sec_per_km;
+  if (run_state_get() == RUN_IDLE) {
+    // Picking today's pace on the ready screen keeps it for next time too.
+    settings_set_target_pace(target);
+  } else {
+    comm_send_target_pace(target);
+    s_target_flash_until = run_state_get_stats()->elapsed_seconds + TARGET_FLASH_SEC;
+  }
+  run_window_update();
 }
 
 static void up_click_handler(ClickRecognizerRef recognizer, void *context) {
-  if (run_session_is_planned() || run_state_get() == RUN_COMPLETE) {
-    return;
-  }
-  pace_engine_adjust_target(
-      settings_pace_step_to_sec_per_km(-PACE_ADJUST_STEP_SEC));
-  const PaceData *pace = pace_engine_get_data();
-  comm_send_target_pace(pace->target_pace_sec_per_km);
-  run_window_update();
+  adjust_target(-1); // faster
 }
 
 static void down_click_handler(ClickRecognizerRef recognizer, void *context) {
-  if (run_session_is_planned() || run_state_get() == RUN_COMPLETE) {
-    return;
-  }
-  pace_engine_adjust_target(
-      settings_pace_step_to_sec_per_km(PACE_ADJUST_STEP_SEC));
-  const PaceData *pace = pace_engine_get_data();
-  comm_send_target_pace(pace->target_pace_sec_per_km);
-  run_window_update();
+  adjust_target(+1); // slower
+}
+
+static void click_config_provider(void *context) {
+  window_single_click_subscribe(BUTTON_ID_SELECT, select_click_handler);
+  window_long_click_subscribe(BUTTON_ID_SELECT, 700, select_long_click_handler, NULL);
+  window_single_repeating_click_subscribe(BUTTON_ID_UP, 300, up_click_handler);
+  window_single_repeating_click_subscribe(BUTTON_ID_DOWN, 300, down_click_handler);
+  window_single_click_subscribe(BUTTON_ID_BACK, back_click_handler);
 }
 
 static void window_load(Window *window) {
-  Layer *window_layer = window_get_root_layer(window);
-  GRect bounds = layer_get_bounds(window_layer);
-
+  Layer *root = window_get_root_layer(window);
   window_set_background_color(window, GColorBlack);
-
-  // Wider side inset on round watches; the stack is centered vertically so it
-  // adapts to taller screens (emery) instead of clustering near the top.
-  const int side = PBL_IF_ROUND_ELSE(30, 4);
-  const int cw = bounds.size.w - 2 * side;
-
-  const int h_label = 22;
-  const int h_pace = 32;
-  const int h_bar = 12;
-  const int h_stats = 20;
-  const int h_hr = 20;
-  const int h_seg = 18;
-  const int h_status = 20;
-  const int gap = 2;
-  const int total =
-      h_label + h_pace + h_bar + h_stats + h_hr + h_seg + h_status + gap * 6;
-
-  int y = (bounds.size.h - total) / 2;
-  if (y < 0) {
-    y = 0;
-  }
-
-  s_pace_label = make_run_label(window_layer, GRect(side, y, cw, h_label),
-                                FONT_KEY_GOTHIC_18_BOLD);
-  text_layer_set_text(s_pace_label, themes_get_current_config()->stalker_name);
-  y += h_label + gap;
-
-  s_pace_layer = make_run_label(window_layer, GRect(side, y, cw, h_pace),
-                                FONT_KEY_GOTHIC_24_BOLD);
-  text_layer_set_text(s_pace_layer, "0:00 / 5:00");
-  y += h_pace + gap;
-
-  s_killer_bar = layer_create(GRect(side, y, cw, h_bar));
-  layer_set_update_proc(s_killer_bar, killer_bar_update);
-  layer_add_child(window_layer, s_killer_bar);
-  y += h_bar + gap;
-
-  s_stats_layer = make_run_label(window_layer, GRect(side, y, cw, h_stats),
-                                 FONT_KEY_GOTHIC_14);
-  y += h_stats + gap;
-
-  s_hr_layer = make_run_label(window_layer, GRect(side, y, cw, h_hr),
-                              FONT_KEY_GOTHIC_14);
-  y += h_hr + gap;
-
-  s_segment_layer = make_run_label(window_layer, GRect(side, y, cw, h_seg),
-                                   FONT_KEY_GOTHIC_14_BOLD);
-  y += h_seg + gap;
-
-  s_status_layer = make_run_label(window_layer, GRect(side, y, cw, h_status),
-                                  FONT_KEY_GOTHIC_14);
-
-  run_window_update();
+  s_canvas = layer_create(layer_get_bounds(root));
+  layer_set_update_proc(s_canvas, canvas_update);
+  layer_add_child(root, s_canvas);
 
   RunState state = run_state_get();
   if (state == RUN_ACTIVE || state == RUN_PAUSED) {
     subscribe_tick();
   }
+  run_window_update();
 }
 
 static void window_unload(Window *window) {
   unsubscribe_tick();
   haptic_stop_heartbeat();
   s_hb_mode = HB_OFF;
-
-  text_layer_destroy(s_pace_label);
-  text_layer_destroy(s_pace_layer);
-  text_layer_destroy(s_hr_layer);
-  text_layer_destroy(s_stats_layer);
-  text_layer_destroy(s_segment_layer);
-  text_layer_destroy(s_status_layer);
-  layer_destroy(s_killer_bar);
-  s_pace_label = NULL;
-  s_pace_layer = NULL;
-  s_hr_layer = NULL;
-  s_stats_layer = NULL;
-  s_segment_layer = NULL;
-  s_status_layer = NULL;
-  s_killer_bar = NULL;
+  layer_destroy(s_canvas);
+  s_canvas = NULL;
   window_destroy(s_window);
   s_window = NULL;
 }
@@ -625,8 +900,7 @@ static void push_window(void) {
   s_show_summary = false;
   s_hb_mode = HB_OFF;
   s_rival_active = false;
-  s_live_pace = false;
-  s_last_pace_sec = 0;
+  s_target_flash_until = 0;
   window_set_click_config_provider(s_window, click_config_provider);
   window_set_window_handlers(s_window,
                              (WindowHandlers){.load = window_load, .unload = window_unload});
@@ -634,22 +908,14 @@ static void push_window(void) {
 }
 
 void run_window_push_quick(void) {
-  if (run_state_get() == RUN_IDLE && run_session_get_type() == SESSION_NONE) {
-    run_session_init();
-    s_show_summary = false;
-  }
+  run_session_prepare_quick();
+  s_plan_name[0] = '\0';
   push_window();
 }
 
 void run_window_push_planned(uint8_t plan_index) {
-  if (run_state_get() == RUN_IDLE && run_session_get_type() == SESSION_NONE) {
-    run_session_init();
-  }
   run_session_prepare_planned(plan_index);
+  const RunPlan *plan = plan_store_get(plan_index);
+  snprintf(s_plan_name, sizeof(s_plan_name), "%s", plan ? plan->name : "Plan");
   push_window();
-  if (run_session_start_planned(plan_index)) {
-    s_show_summary = false;
-    subscribe_tick();
-    run_window_update();
-  }
 }

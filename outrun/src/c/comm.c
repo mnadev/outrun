@@ -142,8 +142,9 @@ static void inbox_received_handler(DictionaryIterator *iterator, void *context) 
 
   Tuple *pace_tuple = dict_find(iterator, KEY_CURRENT_PACE);
   if (pace_tuple && run_state_get() == RUN_ACTIVE) {
-    pace_engine_update(pace_tuple->value->int32);
-    run_window_note_live_pace(); // clears "Acquiring GPS" + refreshes
+    pace_engine_update(pace_tuple->value->int32,
+                       run_state_get_stats()->elapsed_seconds);
+    run_window_update(); // clears "Acquiring GPS" / "GPS lost"
   }
 
   // Target pace is watch-authoritative (Settings / pace picker / UP-DOWN); the
@@ -250,7 +251,13 @@ void comm_init(void) {
   app_message_register_outbox_sent(outbox_sent_handler);
   app_message_register_outbox_failed(outbox_failed_handler);
 
+  // The largest message is a plan: ~190 bytes for 16 steps and a long name,
+  // so aplite (24KB in all) gets by with half the usual inbox.
+#if defined(PBL_PLATFORM_APLITE)
+  const int inbox_size = 256;
+#else
   const int inbox_size = 512;
+#endif
   const int outbox_size = 64;
   app_message_open(inbox_size, outbox_size);
 }

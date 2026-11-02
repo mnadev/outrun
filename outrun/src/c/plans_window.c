@@ -1,29 +1,54 @@
 /**
- * plans_window.c - Select a running plan preset
+ * plans_window.c - Pick a structured workout; each row says what it involves.
  */
 
 #include "plans_window.h"
-#include "accent.h"
 #include "plan.h"
 #include "run_window.h"
-#include "stalker_themes.h"
+#include "settings.h"
+#include "ui.h"
 
 static Window *s_window;
+static Layer *s_title_bar;
 static MenuLayer *s_menu;
 
 static uint16_t menu_get_num_rows(MenuLayer *menu, uint16_t section_index, void *data) {
-  (void)menu;
-  (void)section_index;
-  (void)data;
   uint8_t count = plan_store_count();
   return count > 0 ? count : 1;
+}
+
+// "3 steps · 25 min", "6 steps · 4.0 km", or "4.0 km + 10 min" when mixed.
+static void describe(const RunPlan *plan, char *buffer, size_t size) {
+  uint32_t seconds = plan_total_duration_sec(plan);
+  uint32_t meters = plan_total_distance_m(plan);
+  char dist[16] = "";
+  if (meters > 0) {
+    settings_format_distance(dist, sizeof(dist), meters);
+  }
+  uint32_t minutes = (seconds + 59) / 60;
+  if (seconds > 0 && meters > 0) {
+    snprintf(buffer, size, "%s + %lu min", dist, (unsigned long)minutes);
+    return;
+  }
+  const char *steps = plan->segment_count == 1 ? "step" : "steps";
+  if (meters > 0) {
+    snprintf(buffer, size, "%u %s · %s", plan->segment_count, steps, dist);
+  } else {
+    snprintf(buffer, size, "%u %s · %lu min", plan->segment_count, steps,
+             (unsigned long)minutes);
+  }
 }
 
 static void menu_draw_row(GContext *ctx, const Layer *cell_layer, MenuIndex *cell_index,
                           void *data) {
   const RunPlan *plan = plan_store_get(cell_index->row);
-  const char *title = plan ? plan->name : "No plans yet";
-  menu_cell_basic_draw(ctx, cell_layer, title, NULL, NULL);
+  if (!plan) {
+    menu_cell_basic_draw(ctx, cell_layer, "No plans yet", "Open the phone app", NULL);
+    return;
+  }
+  char subtitle[32];
+  describe(plan, subtitle, sizeof(subtitle));
+  menu_cell_basic_draw(ctx, cell_layer, plan->name, subtitle, NULL);
 }
 
 static void menu_select_click(MenuLayer *menu, MenuIndex *cell_index, void *data) {
@@ -34,31 +59,24 @@ static void menu_select_click(MenuLayer *menu, MenuIndex *cell_index, void *data
 
 static void window_load(Window *window) {
   Layer *root = window_get_root_layer(window);
-  GRect bounds = layer_get_bounds(root);
-
-  s_menu = menu_layer_create(bounds);
-  menu_layer_set_callbacks(s_menu, NULL,
-                           (MenuLayerCallbacks){
-                               .get_num_rows = menu_get_num_rows,
-                               .draw_row = menu_draw_row,
-                               .select_click = menu_select_click,
-                           });
+  window_set_background_color(window, GColorBlack);
+  s_title_bar = ui_title_bar_create(root, "PLANS");
+  s_menu = ui_menu_create(root, s_title_bar,
+                          (MenuLayerCallbacks){
+                              .get_num_rows = menu_get_num_rows,
+                              .draw_row = menu_draw_row,
+                              .select_click = menu_select_click,
+                          });
   menu_layer_set_click_config_onto_window(s_menu, window);
-#if defined(PBL_ROUND)
-  menu_layer_set_center_focused(s_menu, true);
-#endif
-#if defined(PBL_COLOR)
-  // Dark rows to match the rest of the app; the accent highlight (never black)
-  // then always stands out so it's clear which row SELECT will act on.
-  menu_layer_set_normal_colors(s_menu, GColorBlack, GColorWhite);
-  menu_layer_set_highlight_colors(s_menu, accent_get_color(), GColorBlack);
-#endif
-  layer_add_child(root, menu_layer_get_layer(s_menu));
 }
 
 static void window_unload(Window *window) {
   menu_layer_destroy(s_menu);
   s_menu = NULL;
+  if (s_title_bar) {
+    layer_destroy(s_title_bar);
+    s_title_bar = NULL;
+  }
   window_destroy(s_window);
   s_window = NULL;
 }

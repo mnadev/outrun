@@ -71,14 +71,18 @@ GColor themes_get_primary_color(StalkerTheme theme) {
   }
 }
 
-GColor themes_get_danger_color(StalkerTheme theme) {
+// Bright enough to glow on black: red slasher, ghostly cyan, zombie green,
+// alien orange, yellow wolf eyes.
+GColor themes_get_eye_color(StalkerTheme theme) {
   switch (theme) {
   case THEME_PARANORMAL:
-    return GColorPurple;
+    return GColorCyan;
   case THEME_ZOMBIE:
-    return GColorDarkGray;
+    return GColorGreen;
   case THEME_ALIEN:
     return GColorOrange;
+  case THEME_WEREWOLF:
+    return GColorChromeYellow;
   default:
     return GColorRed;
   }
@@ -136,70 +140,31 @@ const ThemeConfig *themes_get_current_config(void) {
   return &THEMES[s_current_theme];
 }
 
-static void enqueue_pattern(const uint32_t *segments, uint32_t count) {
+#define PAT(arr) {.durations = (arr), .count = ARRAY_LENGTH(arr)}
+
+// Indexed by StalkerTheme.
+static const HapticPattern PULSES[THEME_COUNT] = {
+    PAT(CLASSIC_PULSE), PAT(PARANORMAL_PULSE), PAT(ZOMBIE_PULSE),
+    PAT(ALIEN_PULSE),   PAT(WEREWOLF_PULSE),
+};
+static const HapticPattern DANGERS[THEME_COUNT] = {
+    PAT(CLASSIC_DANGER), PAT(PARANORMAL_DANGER), PAT(ZOMBIE_DANGER),
+    PAT(ALIEN_DANGER),   PAT(WEREWOLF_DANGER),
+};
+static const HapticPattern SCARES[THEME_COUNT] = {
+    PAT(CLASSIC_SCARE), PAT(PARANORMAL_SCARE), PAT(ZOMBIE_SCARE),
+    PAT(ALIEN_SCARE),   PAT(WEREWOLF_SCARE),
+};
+
+static void play(const HapticPattern *patterns) {
   const WatchInterface *w = watch();
   if (w && w->play) {
-    HapticPattern pattern = {.durations = segments, .count = count};
-    w->play(&pattern);
+    w->play(&patterns[s_current_theme]);
   }
 }
 
-void themes_haptic_pulse(void) {
-  switch (s_current_theme) {
-  case THEME_PARANORMAL:
-    enqueue_pattern(PARANORMAL_PULSE, ARRAY_LENGTH(PARANORMAL_PULSE));
-    break;
-  case THEME_ZOMBIE:
-    enqueue_pattern(ZOMBIE_PULSE, ARRAY_LENGTH(ZOMBIE_PULSE));
-    break;
-  case THEME_ALIEN:
-    enqueue_pattern(ALIEN_PULSE, ARRAY_LENGTH(ALIEN_PULSE));
-    break;
-  case THEME_WEREWOLF:
-    enqueue_pattern(WEREWOLF_PULSE, ARRAY_LENGTH(WEREWOLF_PULSE));
-    break;
-  default:
-    enqueue_pattern(CLASSIC_PULSE, ARRAY_LENGTH(CLASSIC_PULSE));
-    break;
-  }
-}
+void themes_haptic_pulse(void) { play(PULSES); }
 
-void themes_haptic_danger(void) {
-  switch (s_current_theme) {
-  case THEME_PARANORMAL:
-    enqueue_pattern(PARANORMAL_DANGER, ARRAY_LENGTH(PARANORMAL_DANGER));
-    break;
-  case THEME_ZOMBIE:
-    enqueue_pattern(ZOMBIE_DANGER, ARRAY_LENGTH(ZOMBIE_DANGER));
-    break;
-  case THEME_ALIEN:
-    enqueue_pattern(ALIEN_DANGER, ARRAY_LENGTH(ALIEN_DANGER));
-    break;
-  case THEME_WEREWOLF:
-    enqueue_pattern(WEREWOLF_DANGER, ARRAY_LENGTH(WEREWOLF_DANGER));
-    break;
-  default:
-    enqueue_pattern(CLASSIC_DANGER, ARRAY_LENGTH(CLASSIC_DANGER));
-    break;
-  }
-}
+void themes_haptic_danger(void) { play(DANGERS); }
 
-void themes_haptic_scare(void) {
-  switch (s_current_theme) {
-  case THEME_PARANORMAL:
-    enqueue_pattern(PARANORMAL_SCARE, ARRAY_LENGTH(PARANORMAL_SCARE));
-    break;
-  case THEME_ZOMBIE:
-    enqueue_pattern(ZOMBIE_SCARE, ARRAY_LENGTH(ZOMBIE_SCARE));
-    break;
-  case THEME_ALIEN:
-    enqueue_pattern(ALIEN_SCARE, ARRAY_LENGTH(ALIEN_SCARE));
-    break;
-  case THEME_WEREWOLF:
-    enqueue_pattern(WEREWOLF_SCARE, ARRAY_LENGTH(WEREWOLF_SCARE));
-    break;
-  default:
-    enqueue_pattern(CLASSIC_SCARE, ARRAY_LENGTH(CLASSIC_SCARE));
-    break;
-  }
-}
+void themes_haptic_scare(void) { play(SCARES); }

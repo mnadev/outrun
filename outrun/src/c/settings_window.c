@@ -1,18 +1,19 @@
 /**
- * settings_window.c - Units, pace target, HR zone, alert toggles
+ * settings_window.c - Stalker, units, pace target, HR zone, alerts, accent.
  */
 
 #include "settings_window.h"
 #include "accent.h"
+#include "hr_zone_window.h"
 #include "pace_window.h"
 #include "settings.h"
 #include "stalker_themes.h"
+#include "ui.h"
 
 static Window *s_window;
+static Layer *s_title_bar;
 static MenuLayer *s_menu;
 
-// SETTING_ACCENT is last so it can be hidden on black-and-white watches (where
-// an accent color has no visible effect) simply by returning one fewer row.
 typedef enum {
   SETTING_THEME = 0,
   SETTING_UNITS,
@@ -21,14 +22,26 @@ typedef enum {
   SETTING_PACE_ALERTS,
   SETTING_HR_ALERTS,
   SETTING_ACCENT,
-  SETTING_COUNT
 } SettingItem;
 
+// Only rows that do something on this watch: heart-rate rows need Pebble
+// Health, and an accent color needs a color screen.
+static const uint8_t ROWS[] = {
+    SETTING_THEME,       SETTING_UNITS, SETTING_TARGET_PACE,
+#if defined(PBL_HEALTH)
+    SETTING_HR_ZONE,
+#endif
+    SETTING_PACE_ALERTS,
+#if defined(PBL_HEALTH)
+    SETTING_HR_ALERTS,
+#endif
+#if defined(PBL_COLOR)
+    SETTING_ACCENT,
+#endif
+};
+
 static uint16_t menu_get_num_rows(MenuLayer *menu, uint16_t section_index, void *data) {
-  (void)menu;
-  (void)section_index;
-  (void)data;
-  return PBL_IF_COLOR_ELSE(SETTING_COUNT, SETTING_COUNT - 1);
+  return ARRAY_LENGTH(ROWS);
 }
 
 static void menu_draw_row(GContext *ctx, const Layer *cell_layer, MenuIndex *cell_index,
@@ -37,7 +50,8 @@ static void menu_draw_row(GContext *ctx, const Layer *cell_layer, MenuIndex *cel
   char subtitle[24];
   const char *title = "";
 
-  switch (cell_index->row) {
+  SettingItem item = (SettingItem)ROWS[cell_index->row];
+  switch (item) {
   case SETTING_THEME:
     title = "Stalker";
     snprintf(subtitle, sizeof(subtitle), "%s", themes_get_current_config()->name);
@@ -45,12 +59,15 @@ static void menu_draw_row(GContext *ctx, const Layer *cell_layer, MenuIndex *cel
   case SETTING_UNITS:
     title = "Units";
     snprintf(subtitle, sizeof(subtitle), "%s",
-             settings->units == UNITS_KM ? "km" : "mi");
+             settings->units == UNITS_KM ? "Kilometers" : "Miles");
     break;
-  case SETTING_TARGET_PACE:
+  case SETTING_TARGET_PACE: {
+    char pace[8];
     title = "Target Pace";
-    settings_format_pace(subtitle, sizeof(subtitle), settings->target_pace_sec_per_km);
+    settings_format_pace(pace, sizeof(pace), settings->target_pace_sec_per_km);
+    snprintf(subtitle, sizeof(subtitle), "%s %s", pace, settings_unit_suffix());
     break;
+  }
   case SETTING_HR_ZONE:
     title = "HR Zone";
     snprintf(subtitle, sizeof(subtitle), "%u-%u bpm", settings->hr_zone_lo,
@@ -58,13 +75,11 @@ static void menu_draw_row(GContext *ctx, const Layer *cell_layer, MenuIndex *cel
     break;
   case SETTING_PACE_ALERTS:
     title = "Pace Alerts";
-    snprintf(subtitle, sizeof(subtitle), "%s",
-             settings->pace_alerts_enabled ? "On" : "Off");
+    snprintf(subtitle, sizeof(subtitle), "%s", settings->pace_alerts_enabled ? "On" : "Off");
     break;
   case SETTING_HR_ALERTS:
     title = "HR Alerts";
-    snprintf(subtitle, sizeof(subtitle), "%s",
-             settings->hr_alerts_enabled ? "On" : "Off");
+    snprintf(subtitle, sizeof(subtitle), "%s", settings->hr_alerts_enabled ? "On" : "Off");
     break;
   case SETTING_ACCENT:
     title = "Accent";
@@ -77,15 +92,16 @@ static void menu_draw_row(GContext *ctx, const Layer *cell_layer, MenuIndex *cel
   }
 
   menu_cell_basic_draw(ctx, cell_layer, title, subtitle, NULL);
-}
 
-static void apply_theme_colors(void) {
 #if defined(PBL_COLOR)
-  if (s_menu) {
-    // Dark rows to match the rest of the app; the accent highlight (never
-    // black) then always stands out so the selected row is obvious.
-    menu_layer_set_normal_colors(s_menu, GColorBlack, GColorWhite);
-    menu_layer_set_highlight_colors(s_menu, accent_get_color(), GColorBlack);
+  if (item == SETTING_ACCENT) {
+    // A swatch of the color itself, ringed so it shows on its own highlight.
+    GRect b = layer_get_bounds(cell_layer);
+    GPoint c = GPoint(b.size.w - PBL_IF_ROUND_ELSE(28, 16), b.size.h / 2);
+    graphics_context_set_fill_color(ctx, accent_get_color());
+    graphics_fill_circle(ctx, c, 6);
+    graphics_context_set_stroke_color(ctx, GColorWhite);
+    graphics_draw_circle(ctx, c, 7);
   }
 #endif
 }
@@ -93,13 +109,11 @@ static void apply_theme_colors(void) {
 static void menu_select_click(MenuLayer *menu, MenuIndex *cell_index, void *data) {
   const AppSettings *settings = settings_get();
 
-  switch (cell_index->row) {
-  case SETTING_THEME: {
-    StalkerTheme next = (StalkerTheme)((themes_get_current() + 1) % THEME_COUNT);
-    themes_set_current(next);
-    apply_theme_colors();
+  switch ((SettingItem)ROWS[cell_index->row]) {
+  case SETTING_THEME:
+    themes_set_current((StalkerTheme)((themes_get_current() + 1) % THEME_COUNT));
+    ui_menu_style(s_menu); // the accent may follow the theme
     break;
-  }
   case SETTING_UNITS:
     settings_set_units(settings->units == UNITS_KM ? UNITS_MI : UNITS_KM);
     break;
@@ -107,7 +121,9 @@ static void menu_select_click(MenuLayer *menu, MenuIndex *cell_index, void *data
     pace_window_push();
     break;
   case SETTING_HR_ZONE:
-    settings_set_hr_zone(settings->hr_zone_lo + 5, settings->hr_zone_hi + 5);
+#if defined(PBL_HEALTH)
+    hr_zone_window_push();
+#endif
     break;
   case SETTING_PACE_ALERTS:
     settings_set_pace_alerts(!settings->pace_alerts_enabled);
@@ -115,25 +131,9 @@ static void menu_select_click(MenuLayer *menu, MenuIndex *cell_index, void *data
   case SETTING_HR_ALERTS:
     settings_set_hr_alerts(!settings->hr_alerts_enabled);
     break;
-  case SETTING_ACCENT: {
-    AccentColor next = (AccentColor)((settings->accent + 1) % ACCENT_COUNT);
-    settings_set_accent(next);
-    apply_theme_colors(); // live preview of the new accent on the highlight
-    break;
-  }
-  default:
-    break;
-  }
-
-  menu_layer_reload_data(s_menu);
-}
-
-static void menu_select_long_click(MenuLayer *menu, MenuIndex *cell_index, void *data) {
-  const AppSettings *settings = settings_get();
-
-  switch (cell_index->row) {
-  case SETTING_HR_ZONE:
-    settings_set_hr_zone(settings->hr_zone_lo - 5, settings->hr_zone_hi - 5);
+  case SETTING_ACCENT:
+    settings_set_accent((AccentColor)((settings->accent + 1) % ACCENT_COUNT));
+    ui_menu_style(s_menu); // live preview on the highlight
     break;
   default:
     break;
@@ -144,33 +144,37 @@ static void menu_select_long_click(MenuLayer *menu, MenuIndex *cell_index, void 
 
 static void window_load(Window *window) {
   Layer *root = window_get_root_layer(window);
-  GRect bounds = layer_get_bounds(root);
-
-  s_menu = menu_layer_create(bounds);
-  menu_layer_set_callbacks(s_menu, NULL,
-                           (MenuLayerCallbacks){
-                               .get_num_rows = menu_get_num_rows,
-                               .draw_row = menu_draw_row,
-                               .select_click = menu_select_click,
-                               .select_long_click = menu_select_long_click,
-                           });
+  window_set_background_color(window, GColorBlack);
+  s_title_bar = ui_title_bar_create(root, "SETTINGS");
+  s_menu = ui_menu_create(root, s_title_bar,
+                          (MenuLayerCallbacks){
+                              .get_num_rows = menu_get_num_rows,
+                              .draw_row = menu_draw_row,
+                              .select_click = menu_select_click,
+                          });
   menu_layer_set_click_config_onto_window(s_menu, window);
-#if defined(PBL_ROUND)
-  menu_layer_set_center_focused(s_menu, true);
-#endif
-  apply_theme_colors();
-  layer_add_child(root, menu_layer_get_layer(s_menu));
 }
+
+// Values edited in the pickers show up when we come back.
+static void window_appear(Window *window) { menu_layer_reload_data(s_menu); }
 
 static void window_unload(Window *window) {
   menu_layer_destroy(s_menu);
+  s_menu = NULL;
+  if (s_title_bar) {
+    layer_destroy(s_title_bar);
+    s_title_bar = NULL;
+  }
   window_destroy(s_window);
   s_window = NULL;
 }
 
 void settings_window_push(void) {
   s_window = window_create();
-  window_set_window_handlers(s_window,
-                             (WindowHandlers){.load = window_load, .unload = window_unload});
+  window_set_window_handlers(s_window, (WindowHandlers){
+                                           .load = window_load,
+                                           .appear = window_appear,
+                                           .unload = window_unload,
+                                       });
   window_stack_push(s_window, true);
 }

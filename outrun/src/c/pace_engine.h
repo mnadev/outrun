@@ -3,6 +3,12 @@
  * 
  * Pure functions with no SDK dependencies for testability.
  * All times are in seconds, distances in meters.
+ *
+ * The chase: the stalker runs at your target pace and starts
+ * KILLER_START_LEAD_M behind you. Every second of running with a live pace,
+ * your lead changes by the difference between your speed and its speed, so the
+ * gap on screen is a real distance and doesn't depend on how often the phone
+ * sends GPS updates. Within PACE_TOLERANCE_SOFT of target the lead holds.
  */
 
 #pragma once
@@ -13,6 +19,13 @@
 // Pace thresholds (in seconds tolerance from target)
 #define PACE_TOLERANCE_SOFT 10   // Within ±10 sec = on target
 #define PACE_TOLERANCE_DANGER 30 // Beyond 30 sec behind = danger zone
+
+// A pace older than this (seconds of run time) is no longer live.
+#define PACE_STALE_SEC 10
+
+// The stalker's head start, and the most lead you can build.
+#define KILLER_START_LEAD_M 100
+#define KILLER_MAX_LEAD_M 200
 
 // Pace state relative to target
 typedef enum {
@@ -25,9 +38,13 @@ typedef enum {
 // Pace data structure
 typedef struct {
     int32_t target_pace_sec_per_km;   // User's target pace
-    int32_t current_pace_sec_per_km;  // Current calculated pace
-    int32_t distance_from_killer;     // Conceptual distance (+ = safe, - = danger)
+    int32_t current_pace_sec_per_km;  // Latest pace from GPS
+    int32_t distance_from_killer;     // Your lead in meters (0 = caught)
+    int32_t closest_call;             // Smallest lead so far this run
     PaceState state;                  // Current pace state
+    bool has_pace;                    // A live pace has arrived this run
+    bool chased;                      // The stalker has run at all this run
+    uint32_t last_pace_sec;           // Run time of the latest pace
 } PaceData;
 
 /**
@@ -42,11 +59,23 @@ void pace_engine_init(int32_t target_pace_sec_per_km);
 void pace_engine_set_target(int32_t target_pace_sec_per_km);
 
 /**
- * Update the pace engine with current pace data.
+ * Record a live pace from GPS. Non-positive paces are ignored.
  * @param current_pace_sec_per_km Current pace from GPS
+ * @param now_sec Run time (elapsed seconds) the pace arrived at
  * @return Updated PaceState
  */
-PaceState pace_engine_update(int32_t current_pace_sec_per_km);
+PaceState pace_engine_update(int32_t current_pace_sec_per_km, uint32_t now_sec);
+
+/**
+ * Whether the latest pace is still live at run time now_sec.
+ */
+bool pace_engine_is_fresh(uint32_t now_sec);
+
+/**
+ * Advance the chase clock to run time now_sec. The stalker only moves while
+ * chasing (there is a pace target) and the pace is live; otherwise it holds.
+ */
+void pace_engine_advance(uint32_t now_sec, bool chasing);
 
 /**
  * Get the current pace data.
@@ -61,7 +90,7 @@ const PaceData* pace_engine_get_data(void);
 void pace_engine_adjust_target(int32_t delta_sec);
 
 /**
- * Reset the pace engine to initial state.
+ * Start a fresh chase: head start restored, no live pace yet.
  */
 void pace_engine_reset(void);
 

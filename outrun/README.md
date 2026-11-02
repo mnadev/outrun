@@ -13,8 +13,11 @@ shows targets and buzzes when you drift off pace or heart rate.
   a run; zone shown on screen.
 - **Vibration alerts** — Debounced buzzes when pace or HR leaves your target
   band (configurable in Settings).
-- **Horror skin** — "Distance from killer" bar, theme voice, chase heartbeat
-  when you fall behind. Optional ghost rival races your last run (offline).
+- **The chase** — the stalker runs at your target pace from a 100 m head
+  start; the chase meter shows the real gap in meters and the summary says
+  whether you escaped. It only chases on steps with a pace target (not
+  warmups, cooldowns or heart-rate steps). Theme voice and a chase heartbeat
+  when you fall behind. A ghost rival races your last run (offline).
 - **Structured plans** — Preset workouts (easy, tempo, zone 2) with segment
   targets; works offline with built-in defaults.
 
@@ -31,28 +34,42 @@ cd test && make          # C unit tests
 cd src/pkjs && npm test  # JS unit tests
 ```
 
-Pair with the Pebble app on your phone. Start a **Quick Run** on the watch;
-the phone companion starts GPS when it receives the start command.
+Pair with the Pebble app on your phone. Pick **Quick Run** or a plan; the
+ready screen shows your target and the stalker's head start, and SELECT
+starts the run. The phone companion starts GPS when it receives the start
+command. In the emulator the phone side simulates a run, since emulator GPS
+never gets a usable fix.
 
 ## Controls
 
 | Button | Action |
 |--------|--------|
 | **SELECT** | Start / pause / resume |
-| **SELECT (hold)** or **BACK** | Stop run (summary) |
-| **UP / DOWN** | Faster / slower target pace (quick run only) |
+| **BACK** | Pause; press again while paused to finish (summary) |
+| **SELECT (hold)** | Finish now (summary) |
+| **UP / DOWN** | Faster / slower target pace (quick run; on the ready screen it's saved) |
 
-Settings: units (km/mi), target pace, HR zone, alert toggles, stalker theme.
+The watch buzzes once when a run pauses (button or auto-pause), twice when it
+resumes, and with a long pattern when a plan's last step is done.
+
+Settings: stalker theme, units (km/mi), target pace and HR zone (both with
+dial pickers), pace / HR alert toggles, accent color. Heart-rate rows only
+appear on watches with Pebble Health; the accent only on color watches.
 
 ## Platforms
 
 aplite, basalt, chalk, diorite, emery, flint — all build with `-Werror`.
+Each layout (rect, round, large) is chosen at compile time, so every build
+carries only its own. aplite is tight on memory (24KB): keep an eye on the
+"Free RAM available (heap)" line in the build output (about 4KB today).
 
 ## Architecture
 
-Portable C core (`pace_engine`, `alert_engine`, `run_state`, `plan`) behind
-`WatchInterface`; Pebble adapter in `pebble_watch.c`. Phone logic in
-`src/pkjs/` (`pace_calculator.js`, `index.js`). See `docs/PORTING.md`.
+Portable C core (`pace_engine`, `alert_engine`, `run_state`, `run_session`,
+`plan`) behind `WatchInterface`; Pebble adapter in `pebble_watch.c`. Every
+screen draws through `ui.c` (palette, fonts, bands, pickers, the stalker
+glyph). Phone logic in `src/pkjs/` (`pace_calculator.js`, `gps_report.js`,
+`index.js`). See `docs/PORTING.md`.
 
 ## License
 

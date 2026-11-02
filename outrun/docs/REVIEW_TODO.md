@@ -2,7 +2,45 @@
 
 Remaining findings from the adversarial review, prioritized.
 
-## Fixed in the latest review round
+## Fixed in the bugs + redesign round (2026-11-01)
+
+- **P0: build broken.** `package.json` version `1.0.1`: Pebble needs a patch
+  of 0. Now `1.1.0`.
+- **P1: runs auto-paused while acquiring GPS** (and whenever GPS degraded).
+  The phone reported "not moving" for every rejected fix. `gps_report.js` now
+  reports only fixes it used, and only once there's a velocity.
+- **P1: BACK ended a live run on one press.** BACK now pauses (or holds an
+  auto-pause); a second press while paused finishes. Hold SELECT still ends.
+- **P1: the chase depended on GPS message rate** and was absurdly fast (30
+  s/km slow closed the whole head start in ~17 s). The stalker now runs at
+  your target pace, the gap changes by the real speed difference each second,
+  and the summary verdict comes from the final gap (it used to be an
+  average-pace threshold that could contradict the meter).
+- **P1: stale pace kept buzzing.** After GPS dropped, the last pace kept
+  firing pace alerts and the chase heartbeat. Both now need a live pace.
+- **P1: warmups, cooldowns and heart-rate steps were chased** at the previous
+  target. The stalker now only runs on steps with a pace target.
+- **P1: UP/DOWN before starting was thrown away** on start. The ready screen
+  now saves the chosen target.
+- **P1: distance covered while paused was added on resume** (phone). The next
+  fix after a resume now starts a fresh stretch.
+- **P2:** no buzz when a plan finished, or on pause/resume; summary average
+  pace showed `0:00` with no GPS; plan steps showed raw seconds/meters; ghost
+  track saved rejected fixes; ghost kept running while you were paused;
+  corrupted ghost storage could stop GPS from starting; the emulator's debug
+  GPS simulator never ran (and its pace drifted without bound).
+- **Redesign:** new home, ready, run, summary, plans, settings and picker
+  screens drawn through `ui.c`; HR zone gets a dial picker instead of
+  SELECT/long-press stepping; plans open on a ready screen instead of starting
+  at once; heart-rate UI is compiled out on aplite (no Pebble Health).
+
+Not verified this round: the round (chalk) and large (emery) layouts and the
+color rect (basalt) look were checked by measurement against the screen
+shapes, not on the emulator; the black-and-white 144x168 layout was checked
+on the diorite emulator. aplite's emulator doesn't boot on this machine, so
+its runtime heap was estimated from diorite (about 4KB free at build time).
+
+## Fixed in the previous review round
 
 - **P0: watch→phone AppMessage keys never matched.** The C app sends raw integer
   keys (`comm.c` `KEY_COMMAND = 3`, `KEY_TARGET_PACE = 1`), but the SDK assigns

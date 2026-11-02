@@ -196,3 +196,16 @@ void settings_format_distance(char *buffer, size_t size, uint32_t meters) {
              (unsigned long)tenths);
   }
 }
+
+void settings_format_distance_precise(char *buffer, size_t size, uint32_t meters) {
+  // Truncated, like a running watch: 3.10 until you've reached 3.11.
+  uint32_t unit = s_settings.units == UNITS_MI ? METERS_PER_MILE : 1000;
+  uint32_t whole = meters / unit;
+  uint32_t hundredths = ((meters % unit) * 100) / unit;
+  snprintf(buffer, size, "%lu.%02lu %s", (unsigned long)whole,
+           (unsigned long)hundredths, s_settings.units == UNITS_MI ? "mi" : "km");
+}
+
+const char *settings_unit_suffix(void) {
+  return s_settings.units == UNITS_MI ? "/mi" : "/km";
+}

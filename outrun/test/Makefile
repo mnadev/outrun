@@ -17,8 +17,10 @@ FEEDBACK_SRC = ../src/c/feedback.c
 HR_STATS_SRC = ../src/c/hr_stats.c
 SETTINGS_SRC = ../src/c/settings.c
 AUTO_PAUSE_SRC = ../src/c/auto_pause.c
+RUN_SESSION_SRC = ../src/c/run_session.c
 MOCK_WATCH_SRC = support/mock_watch.c
 PERSIST_STUB_SRC = support/persist_stub.c
+COMM_STUB_SRC = support/comm_stub.c
 
 # Test executables
 TEST_PACE_ENGINE = test_pace_engine_runner
@@ -31,12 +33,13 @@ TEST_FEEDBACK = test_feedback_runner
 TEST_HR_STATS = test_hr_stats_runner
 TEST_SETTINGS = test_settings_runner
 TEST_AUTO_PAUSE = test_auto_pause_runner
+TEST_RUN_SESSION = test_run_session_runner
 
 .PHONY: all test clean
 
 all: test
 
-test: $(TEST_PACE_ENGINE) $(TEST_RUN_STATE) $(TEST_FEATURES) $(TEST_ALERT_ENGINE) $(TEST_PLAN) $(TEST_HAPTIC_PATTERNS) $(TEST_FEEDBACK) $(TEST_HR_STATS) $(TEST_SETTINGS) $(TEST_AUTO_PAUSE)
+test: $(TEST_PACE_ENGINE) $(TEST_RUN_STATE) $(TEST_FEATURES) $(TEST_ALERT_ENGINE) $(TEST_PLAN) $(TEST_HAPTIC_PATTERNS) $(TEST_FEEDBACK) $(TEST_HR_STATS) $(TEST_SETTINGS) $(TEST_AUTO_PAUSE) $(TEST_RUN_SESSION)
 	@echo "========================================="
 	@echo "Running Pace Engine Tests..."
 	@echo "========================================="
@@ -88,6 +91,11 @@ test: $(TEST_PACE_ENGINE) $(TEST_RUN_STATE) $(TEST_FEATURES) $(TEST_ALERT_ENGINE
 	@./$(TEST_AUTO_PAUSE)
 	@echo ""
 	@echo "========================================="
+	@echo "Running Run Session Tests..."
+	@echo "========================================="
+	@./$(TEST_RUN_SESSION)
+	@echo ""
+	@echo "========================================="
 	@echo "All tests complete!"
 	@echo "========================================="
 
@@ -121,6 +129,9 @@ $(TEST_SETTINGS): test_settings.c $(SETTINGS_SRC) $(PERSIST_STUB_SRC) $(UNITY_SR
 $(TEST_AUTO_PAUSE): test_auto_pause.c $(AUTO_PAUSE_SRC) $(UNITY_SRC)
 	$(CC) $(CFLAGS) -o $@ $^
 
+$(TEST_RUN_SESSION): test_run_session.c $(RUN_SESSION_SRC) $(AUTO_PAUSE_SRC) $(PACE_ENGINE_SRC) $(RUN_STATE_SRC) $(ALERT_ENGINE_SRC) $(PLAN_SRC) $(HR_STATS_SRC) $(SETTINGS_SRC) $(FEEDBACK_SRC) $(HAPTIC_PATTERNS_SRC) $(WATCH_SRC) $(MOCK_WATCH_SRC) $(PERSIST_STUB_SRC) $(COMM_STUB_SRC) $(UNITY_SRC)
+	$(CC) $(CFLAGS) -o $@ $^
+
 clean:
-	rm -f $(TEST_PACE_ENGINE) $(TEST_RUN_STATE) $(TEST_FEATURES) $(TEST_ALERT_ENGINE) $(TEST_PLAN) $(TEST_HAPTIC_PATTERNS) $(TEST_FEEDBACK) $(TEST_HR_STATS) $(TEST_SETTINGS) $(TEST_AUTO_PAUSE)
+	rm -f $(TEST_PACE_ENGINE) $(TEST_RUN_STATE) $(TEST_FEATURES) $(TEST_ALERT_ENGINE) $(TEST_PLAN) $(TEST_HAPTIC_PATTERNS) $(TEST_FEEDBACK) $(TEST_HR_STATS) $(TEST_SETTINGS) $(TEST_AUTO_PAUSE) $(TEST_RUN_SESSION)
 	rm -rf *.dSYM

@@ -27,9 +27,9 @@ bool plan_parse_segment(const uint8_t *data, PlanSegment *segment) {
   }
 
   uint8_t flags = data[0];
-  segment->label = (SegmentLabel)(flags & 0x03);
-  segment->end_type = (SegmentEndType)((flags >> 2) & 0x01);
-  segment->target_type = (SegmentTargetType)((flags >> 3) & 0x03);
+  segment->label = flags & 0x03;
+  segment->end_type = (flags >> 2) & 0x01;
+  segment->target_type = (flags >> 3) & 0x03;
   segment->end_value = (uint16_t)data[1] | ((uint16_t)data[2] << 8);
   segment->target_lo = (uint16_t)data[3] | ((uint16_t)data[4] << 8);
   segment->target_hi = (uint16_t)data[5] | ((uint16_t)data[6] << 8);
@@ -83,19 +83,40 @@ const RunPlan *plan_store_get_by_index(uint8_t list_index) {
   return plan_store_get(list_index);
 }
 
-const char *plan_segment_label_name(SegmentLabel label) {
+const char *plan_segment_label_caps(SegmentLabel label) {
   switch (label) {
   case SEG_LABEL_WARMUP:
-    return "Warmup";
+    return "WARMUP";
   case SEG_LABEL_RUN:
-    return "Run";
+    return "RUN";
   case SEG_LABEL_RECOVER:
-    return "Recover";
+    return "RECOVER";
   case SEG_LABEL_COOLDOWN:
-    return "Cooldown";
+    return "COOLDOWN";
   default:
-    return "Segment";
+    return "STEP";
   }
+}
+
+static uint32_t plan_total(const RunPlan *plan, SegmentEndType end_type) {
+  uint32_t total = 0;
+  if (!plan) {
+    return 0;
+  }
+  for (uint8_t i = 0; i < plan->segment_count; i++) {
+    if (plan->segments[i].end_type == end_type) {
+      total += plan->segments[i].end_value;
+    }
+  }
+  return total;
+}
+
+uint32_t plan_total_duration_sec(const RunPlan *plan) {
+  return plan_total(plan, SEG_END_DURATION);
+}
+
+uint32_t plan_total_distance_m(const RunPlan *plan) {
+  return plan_total(plan, SEG_END_DISTANCE);
 }
 
 void plan_progress_init(PlanProgress *progress) {

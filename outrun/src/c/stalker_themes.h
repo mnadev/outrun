@@ -61,9 +61,9 @@ const ThemeConfig *themes_get_current_config(void);
 GColor themes_get_primary_color(StalkerTheme theme);
 
 /**
- * Get danger color for a theme
+ * Color of the stalker's glowing eyes for a theme
  */
-GColor themes_get_danger_color(StalkerTheme theme);
+GColor themes_get_eye_color(StalkerTheme theme);
 
 /**
  * Apply theme-specific haptic pattern for "pulse"

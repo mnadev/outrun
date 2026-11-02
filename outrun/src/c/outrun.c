@@ -16,7 +16,10 @@
 #include "stalker_themes.h"
 #include <pebble.h>
 
-static void on_plans_received(void) { plans_window_reload(); }
+static void on_plans_received(void) {
+  plans_window_reload();
+  menu_window_refresh(); // the plan count on the home screen
+}
 
 static void init(void) {
   APP_LOG(APP_LOG_LEVEL_INFO, "Outrun pacer initializing...");

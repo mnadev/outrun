@@ -140,8 +140,42 @@ void test_pace_step_mi_moves_display_by_about_one_step(void) {
   TEST_ASSERT_INT_WITHIN(2, PACE_ADJUST_STEP_SEC, after - before);
 }
 
+// --- Run-screen formatting ---------------------------------------------------
+
+void test_precise_distance_in_km_shows_hundredths(void) {
+  settings_init();
+  char buf[16];
+  settings_format_distance_precise(buf, sizeof(buf), 3426);
+  TEST_ASSERT_EQUAL_STRING("3.42 km", buf);
+  settings_format_distance_precise(buf, sizeof(buf), 0);
+  TEST_ASSERT_EQUAL_STRING("0.00 km", buf);
+  settings_format_distance_precise(buf, sizeof(buf), 10009);
+  TEST_ASSERT_EQUAL_STRING("10.00 km", buf);
+}
+
+void test_precise_distance_in_miles_truncates(void) {
+  settings_init();
+  settings_set_units(UNITS_MI);
+  char buf[16];
+  settings_format_distance_precise(buf, sizeof(buf), METERS_PER_MILE);
+  TEST_ASSERT_EQUAL_STRING("1.00 mi", buf);
+  // 5000 m = 3.107 mi: shows 3.10 until the next hundredth is reached.
+  settings_format_distance_precise(buf, sizeof(buf), 5000);
+  TEST_ASSERT_EQUAL_STRING("3.10 mi", buf);
+}
+
+void test_unit_suffix_follows_units(void) {
+  settings_init();
+  TEST_ASSERT_EQUAL_STRING("/km", settings_unit_suffix());
+  settings_set_units(UNITS_MI);
+  TEST_ASSERT_EQUAL_STRING("/mi", settings_unit_suffix());
+}
+
 int main(void) {
   UNITY_BEGIN();
+  RUN_TEST(test_precise_distance_in_km_shows_hundredths);
+  RUN_TEST(test_precise_distance_in_miles_truncates);
+  RUN_TEST(test_unit_suffix_follows_units);
   RUN_TEST(test_defaults_when_storage_empty);
   RUN_TEST(test_persist_round_trip);
   RUN_TEST(test_accent_defaults_to_theme);

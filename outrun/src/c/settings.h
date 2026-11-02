@@ -83,3 +83,9 @@ void settings_format_pace(char *buffer, size_t size, int32_t pace_sec_per_km);
 
 /** Format distance in current units (km or mi, one decimal). */
 void settings_format_distance(char *buffer, size_t size, uint32_t meters);
+
+/** Format distance to the hundredth for the run screen ("3.42 km"). */
+void settings_format_distance_precise(char *buffer, size_t size, uint32_t meters);
+
+/** Pace unit for labels: "/km" or "/mi". */
+const char *settings_unit_suffix(void);

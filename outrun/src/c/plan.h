@@ -8,8 +8,15 @@
 #include <stddef.h>
 #include <stdint.h>
 
+#if defined(PBL_PLATFORM_APLITE)
+// aplite has 24KB in all: room for the phone's four plans (the longest,
+// Intervals, has 12 steps) with a slot to spare.
+#define MAX_PLANS 5
+#define MAX_SEGMENTS 12
+#else
 #define MAX_PLANS 8
 #define MAX_SEGMENTS 16
+#endif
 #define SEGMENT_PACKED_SIZE 7
 #define PLAN_NAME_MAX 24
 
@@ -31,11 +38,13 @@ typedef enum {
   SEG_TARGET_HR = 2
 } SegmentTargetType;
 
+// Enum fields are stored as bytes: the plan store holds MAX_PLANS *
+// MAX_SEGMENTS of these, which matters on aplite's 24KB.
 typedef struct {
-  SegmentLabel label;
-  SegmentEndType end_type;
+  uint8_t label;       // SegmentLabel
+  uint8_t end_type;    // SegmentEndType
+  uint8_t target_type; // SegmentTargetType
   uint16_t end_value;
-  SegmentTargetType target_type;
   uint16_t target_lo;
   uint16_t target_hi;
 } PlanSegment;
@@ -66,7 +75,13 @@ const RunPlan *plan_store_get(uint8_t index);
 const RunPlan *plan_store_get_by_index(uint8_t list_index);
 
 bool plan_parse_segment(const uint8_t *data, PlanSegment *segment);
-const char *plan_segment_label_name(SegmentLabel label);
+/** Step name for the run screen: "WARMUP", "RUN", "RECOVER", "COOLDOWN". */
+const char *plan_segment_label_caps(SegmentLabel label);
+
+/** Sum of the plan's timed steps, in seconds. */
+uint32_t plan_total_duration_sec(const RunPlan *plan);
+/** Sum of the plan's distance steps, in meters. */
+uint32_t plan_total_distance_m(const RunPlan *plan);
 
 void plan_progress_init(PlanProgress *progress);
 bool plan_progress_start(PlanProgress *progress, uint8_t plan_index);

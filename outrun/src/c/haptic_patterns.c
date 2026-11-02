@@ -25,6 +25,11 @@ static const uint32_t HEARTBEAT_SOFT[] = {50, 100, 50};
 static const uint32_t HEARTBEAT_RAPID[] = {30, 50, 30, 50, 30};
 static const uint32_t DANGER[] = {50, 30, 50, 30, 50, 30, 50};
 
+// Run lifecycle: one firm pulse to pause, two taps to resume, a long finish.
+static const uint32_t RUN_PAUSED[] = {200};
+static const uint32_t RUN_RESUMED[] = {60, 80, 60};
+static const uint32_t PLAN_COMPLETE[] = {300, 100, 300, 100, 600};
+
 #define PAT(arr)                                                               \
   { .durations = (arr), .count = (uint32_t)PATTERN_COUNT(arr) }
 
@@ -39,6 +44,9 @@ static const HapticPattern PATTERNS[HAPTIC_EVENT_COUNT] = {
     [HAPTIC_HEARTBEAT_SOFT] = PAT(HEARTBEAT_SOFT),
     [HAPTIC_HEARTBEAT_RAPID] = PAT(HEARTBEAT_RAPID),
     [HAPTIC_DANGER] = PAT(DANGER),
+    [HAPTIC_RUN_PAUSED] = PAT(RUN_PAUSED),
+    [HAPTIC_RUN_RESUMED] = PAT(RUN_RESUMED),
+    [HAPTIC_PLAN_COMPLETE] = PAT(PLAN_COMPLETE),
 };
 
 const HapticPattern *haptic_pattern_for(HapticEvent event) {

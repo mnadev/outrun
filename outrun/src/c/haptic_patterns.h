@@ -30,6 +30,9 @@ typedef enum {
   HAPTIC_HEARTBEAT_SOFT,
   HAPTIC_HEARTBEAT_RAPID,
   HAPTIC_DANGER,
+  HAPTIC_RUN_PAUSED,    // run paused (button or auto-pause)
+  HAPTIC_RUN_RESUMED,   // run resumed
+  HAPTIC_PLAN_COMPLETE, // last plan step done; the run is over
   HAPTIC_EVENT_COUNT
 } HapticEvent;
 

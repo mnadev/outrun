@@ -5,7 +5,7 @@
 #include "run_session.h"
 #include "auto_pause.h"
 #include "comm.h"
-#include "haptic_feedback.h"
+#include "feedback.h"
 #include "hr_stats.h"
 #include "pace_engine.h"
 #include "run_state.h"
@@ -75,6 +75,18 @@ static void build_alert_input(AlertInput *input, int32_t current_pace) {
   }
 }
 
+// Shared by every way a run begins: clean alert, HR and auto-pause state.
+static void begin_run(void) {
+  alert_engine_reset(&s_alert_state);
+  hr_stats_reset(&s_hr_stats);
+  auto_pause_reset(&s_auto_pause);
+  s_moving = true;
+  watch_heart_rate_start();
+  comm_send_command(CMD_START);
+  // The phone uses the target for the run it saves; keep it in step.
+  comm_send_target_pace(pace_engine_get_data()->target_pace_sec_per_km);
+}
+
 void run_session_init(void) {
   s_session_type = SESSION_NONE;
   s_pending_plan_index = 0;
@@ -87,30 +99,39 @@ void run_session_init(void) {
   s_moving = true;
 }
 
+void run_session_prepare_quick(void) {
+  run_session_init();
+  pace_engine_init(settings_get()->target_pace_sec_per_km);
+}
+
 void run_session_prepare_planned(uint8_t plan_index) {
+  run_session_init();
   s_session_type = SESSION_PLANNED;
   s_pending_plan_index = plan_index;
+  pace_engine_init(settings_get()->target_pace_sec_per_km);
+  apply_segment_targets(run_session_first_segment());
 }
 
 uint8_t run_session_pending_plan_index(void) { return s_pending_plan_index; }
 
+const PlanSegment *run_session_first_segment(void) {
+  const RunPlan *plan = plan_store_get(s_pending_plan_index);
+  if (s_session_type != SESSION_PLANNED || !plan || plan->segment_count == 0) {
+    return NULL;
+  }
+  return &plan->segments[0];
+}
+
 SessionType run_session_get_type(void) { return s_session_type; }
 
 bool run_session_start_quick(void) {
-  const AppSettings *settings = settings_get();
   if (!run_state_start()) {
     return false;
   }
 
   s_session_type = SESSION_QUICK;
-  pace_engine_init(settings->target_pace_sec_per_km);
-  pace_engine_reset();
-  alert_engine_reset(&s_alert_state);
-  hr_stats_reset(&s_hr_stats);
-  auto_pause_reset(&s_auto_pause);
-  s_moving = true;
-  watch_heart_rate_start();
-  comm_send_command(CMD_START);
+  pace_engine_init(settings_get()->target_pace_sec_per_km);
+  begin_run();
   return true;
 }
 
@@ -124,18 +145,12 @@ bool run_session_start_planned(uint8_t plan_index) {
   }
 
   s_session_type = SESSION_PLANNED;
+  s_pending_plan_index = plan_index;
   s_segment_start_elapsed = 0;
   s_segment_start_distance = 0;
-  alert_engine_reset(&s_alert_state);
-  hr_stats_reset(&s_hr_stats);
-  auto_pause_reset(&s_auto_pause);
-  s_moving = true;
-  watch_heart_rate_start();
-
-  const PlanSegment *segment = plan_progress_current_segment(&s_plan_progress);
-  apply_segment_targets(segment);
+  apply_segment_targets(plan_progress_current_segment(&s_plan_progress));
   pace_engine_reset();
-  comm_send_command(CMD_START);
+  begin_run();
   return true;
 }
 
@@ -149,6 +164,29 @@ void run_session_stop(void) {
   s_moving = true;
 }
 
+void run_session_pause(void) {
+  // Pausing during an auto-pause takes it over: the run stays paused, won't
+  // auto-resume, and the phone is told to stop tracking.
+  bool take_over = run_state_get() == RUN_PAUSED && s_auto_pause.active;
+  if (!take_over && !run_state_pause()) {
+    return;
+  }
+  watch_heart_rate_stop();
+  run_session_reset_auto_pause(); // manual pause overrides auto-pause
+  comm_send_command(CMD_PAUSE);
+  feedback_fire(HAPTIC_RUN_PAUSED);
+}
+
+void run_session_resume(void) {
+  if (!run_state_resume()) {
+    return;
+  }
+  watch_heart_rate_start();
+  run_session_reset_auto_pause(); // manual resume clears any auto-pause
+  comm_send_command(CMD_RESUME);
+  feedback_fire(HAPTIC_RUN_RESUMED);
+}
+
 // Phone-reported movement. Drives GPS auto-pause: when paired, the watch pauses
 // the run after a sustained stop and resumes the moment movement returns. The
 // auto-pause deliberately does NOT tell the phone to stop tracking, so the phone
@@ -158,6 +196,7 @@ void run_session_set_moving(bool moving) {
   if (auto_pause_on_moving(&s_auto_pause, moving)) {
     run_state_resume();
     watch_heart_rate_start();
+    feedback_fire(HAPTIC_RUN_RESUMED);
   }
 }
 
@@ -171,10 +210,13 @@ void run_session_reset_auto_pause(void) {
 }
 
 void run_session_on_segment_change(void) {
-  haptic_segment_change();
+  feedback_fire(HAPTIC_SEGMENT_CHANGE);
   const PlanSegment *segment = plan_progress_current_segment(&s_plan_progress);
   apply_segment_targets(segment);
   alert_engine_reset(&s_alert_state);
+  if (segment && segment->target_type == SEG_TARGET_PACE) {
+    comm_send_target_pace(pace_engine_get_data()->target_pace_sec_per_km);
+  }
 }
 
 void run_session_tick(void) {
@@ -188,40 +230,47 @@ void run_session_tick(void) {
   if (auto_pause_tick(&s_auto_pause, s_moving, AUTO_PAUSE_STOPPED_SEC)) {
     run_state_pause();
     watch_heart_rate_stop();
+    feedback_fire(HAPTIC_RUN_PAUSED);
     return;
   }
 
   const RunStats *stats = run_state_get_stats();
+  uint32_t now = stats->elapsed_seconds;
   hr_stats_add(&s_hr_stats, watch_heart_rate());
   run_state_set_avg_hr(hr_stats_average(&s_hr_stats));
 
   if (s_session_type == SESSION_PLANNED && s_plan_progress.active) {
-    uint32_t seg_elapsed = stats->elapsed_seconds - s_segment_start_elapsed;
+    uint32_t seg_elapsed = now - s_segment_start_elapsed;
     uint32_t seg_distance = stats->distance_meters - s_segment_start_distance;
 
     uint8_t before = s_plan_progress.segment_index;
     plan_progress_tick(&s_plan_progress, seg_elapsed, seg_distance);
 
-    if (s_plan_progress.segment_index != before) {
-      s_segment_start_elapsed = stats->elapsed_seconds;
-      s_segment_start_distance = stats->distance_meters;
-      run_session_on_segment_change();
-    }
-
     if (s_plan_progress.completed) {
+      // Workout done: say so on the wrist, then end the run.
+      feedback_fire(HAPTIC_PLAN_COMPLETE);
       run_state_stop();
       run_session_stop();
       return;
     }
+
+    if (s_plan_progress.segment_index != before) {
+      s_segment_start_elapsed = now;
+      s_segment_start_distance = stats->distance_meters;
+      run_session_on_segment_change();
+    }
   }
 
-  const PaceData *pace = pace_engine_get_data();
+  // The stalker only runs when there's a pace to hold, and only on live pace.
+  pace_engine_advance(now, run_session_has_pace_target());
+
+  bool fresh = pace_engine_is_fresh(now);
   AlertInput input;
-  build_alert_input(&input, pace->current_pace_sec_per_km);
+  build_alert_input(&input, fresh ? pace_engine_get_data()->current_pace_sec_per_km : 0);
 
   AlertType alert = alert_engine_tick(&s_alert_state, &input);
   if (alert != ALERT_NONE) {
-    haptic_fire_alert(alert);
+    feedback_fire(haptic_event_for_alert(alert));
   }
 }
 
@@ -234,4 +283,14 @@ bool run_session_is_planned(void) {
 bool run_session_is_active(void) {
   RunState state = run_state_get();
   return state == RUN_ACTIVE || state == RUN_PAUSED;
+}
+
+bool run_session_has_pace_target(void) {
+  if (s_session_type != SESSION_PLANNED) {
+    return true;
+  }
+  const PlanSegment *segment = s_plan_progress.active
+                                   ? plan_progress_current_segment(&s_plan_progress)
+                                   : run_session_first_segment();
+  return segment && segment->target_type == SEG_TARGET_PACE;
 }

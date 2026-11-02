@@ -16,17 +16,39 @@ typedef enum {
 } SessionType;
 
 void run_session_init(void);
+
+/**
+ * Get ready for a quick run: the saved target pace and a fresh chase, shown
+ * on the ready screen until SELECT starts it.
+ */
+void run_session_prepare_quick(void);
+
+/** Get ready for a planned run (shown on the ready screen, not started). */
 void run_session_prepare_planned(uint8_t plan_index);
+
 uint8_t run_session_pending_plan_index(void);
+/** First step of the plan being prepared, or NULL. */
+const PlanSegment *run_session_first_segment(void);
 SessionType run_session_get_type(void);
 bool run_session_start_quick(void);
 bool run_session_start_planned(uint8_t plan_index);
 void run_session_stop(void);
+
+/** Pause / resume from a button press: tells the phone and buzzes. */
+void run_session_pause(void);
+void run_session_resume(void);
+
 void run_session_tick(void);
 void run_session_on_segment_change(void);
 const PlanProgress *run_session_get_progress(void);
 bool run_session_is_planned(void);
 bool run_session_is_active(void);
+
+/**
+ * Whether there's a pace to chase you at: always on a quick run, and only on
+ * plan steps with a pace target (not warmups, cooldowns or heart-rate steps).
+ */
+bool run_session_has_pace_target(void);
 
 /** Phone-reported movement state, used for GPS auto-pause/resume. */
 void run_session_set_moving(bool moving);

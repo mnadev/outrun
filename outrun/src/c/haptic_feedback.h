@@ -39,9 +39,3 @@ void haptic_start_heartbeat(bool behind);
  * Stop the continuous heartbeat.
  */
 void haptic_stop_heartbeat(void);
-
-/** Plan segment transition cue. */
-void haptic_segment_change(void);
-
-/** Fire the haptic for a debounced pace/HR alert (maps alert -> pattern). */
-void haptic_fire_alert(AlertType alert);
