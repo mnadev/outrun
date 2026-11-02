@@ -15,6 +15,7 @@ var MAX_STORED_RUNS = 20;
 var currentGhost = null;
 var ghostIndex = 0;
 var ghostStartTime = null;
+var ghostPausedAt = null; // Date.now() when the runner paused, else null
 // Cumulative distance (m) of the ghost up to each point index, built once per
 // race so ahead/behind is a cheap distance-progress comparison, not a guess
 // from wall-clock fractions. ghostCumulative[i] = distance covered by point i.
@@ -84,10 +85,17 @@ function saveGhost(name, points, totalTime, totalDistance) {
  */
 function loadGhosts() {
   var stored = localStorage.getItem(STORAGE_GHOST_RUNS);
-  if (stored) {
-    return JSON.parse(stored);
+  if (!stored) {
+    return [];
   }
-  return [];
+  try {
+    var ghosts = JSON.parse(stored);
+    return Array.isArray(ghosts) ? ghosts : [];
+  } catch (e) {
+    // Corrupted storage must not stop a run from starting.
+    console.log('Ignoring unreadable ghost storage: ' + e);
+    return [];
+  }
 }
 
 /**
@@ -116,6 +124,7 @@ function startRacing(ghostId) {
   currentGhost = ghost;
   ghostIndex = 0;
   ghostStartTime = Date.now();
+  ghostPausedAt = null;
   ghostCumulative = buildCumulativeDistances(ghost.points);
 
   console.log('Racing against ghost: ' + ghost.name);
@@ -158,8 +167,8 @@ function getGhostPosition(currentLat, currentLng, runnerDistance) {
   }
 
   var points = currentGhost.points;
-  // elapsed and point timestamps are both in ms.
-  var elapsed = Date.now() - ghostStartTime;
+  // elapsed and point timestamps are both in ms; a pause freezes the clock.
+  var elapsed = (ghostPausedAt || Date.now()) - ghostStartTime;
   var totalTimeMs = currentGhost.totalTime;
 
   // Advance to the last point at or before the current elapsed time.
@@ -206,12 +215,47 @@ function getGhostPosition(currentLat, currentLng, runnerDistance) {
 }
 
 /**
+ * The ghost waits while you're paused: freeze its clock...
+ */
+function pause() {
+  if (currentGhost && ghostPausedAt === null) {
+    ghostPausedAt = Date.now();
+  }
+}
+
+/**
+ * ...and start it again, shifted by however long you stopped.
+ */
+function resume() {
+  if (currentGhost && ghostPausedAt !== null) {
+    ghostStartTime += Date.now() - ghostPausedAt;
+    ghostPausedAt = null;
+  }
+}
+
+/**
+ * Short rival text for the watch's context row: "ghost +12m", "ghost -40m".
+ * @param {Object} pos result of getGhostPosition
+ */
+function gapLabel(pos) {
+  if (pos.ghostFinished) {
+    return 'ghost done';
+  }
+  var gap = Math.round(pos.distanceDiff || 0);
+  if (gap === 0) {
+    return 'ghost even';
+  }
+  return 'ghost ' + (gap > 0 ? '+' : '') + gap + 'm';
+}
+
+/**
  * Stop racing ghost
  */
 function stopRacing() {
   currentGhost = null;
   ghostIndex = 0;
   ghostStartTime = null;
+  ghostPausedAt = null;
   ghostCumulative = null;
 }
 
@@ -306,6 +350,9 @@ module.exports = {
   startRacing: startRacing,
   getGhostPosition: getGhostPosition,
   stopRacing: stopRacing,
+  pause: pause,
+  resume: resume,
+  gapLabel: gapLabel,
   isRacing: isRacing,
   getCurrentGhost: getCurrentGhost,
   createMockGhosts: createMockGhosts

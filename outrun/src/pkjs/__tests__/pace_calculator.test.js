@@ -187,6 +187,42 @@ describe('PaceCalculator', () => {
     });
   });
 
+  describe('pausing', () => {
+    const north = (m) => 40.7580 + m / 111000;
+
+    test('ground covered while paused is not added on resume', () => {
+      const t0 = 1000000;
+      for (let s = 0; s <= 10; s++) {
+        calculator.addLocation({ lat: north(3 * s), lng: -73.9855, accuracy: 5,
+                                 timestamp: t0 + s * 1000 });
+      }
+      const before = calculator.getTotalDistance();
+
+      // Paused, the runner walks 300 m back home over two minutes...
+      calculator.resumeAfterPause();
+      // ...and resumes running from there.
+      for (let s = 0; s <= 5; s++) {
+        calculator.addLocation({ lat: north(330 + 3 * s), lng: -73.9855, accuracy: 5,
+                                 timestamp: t0 + 130000 + s * 1000 });
+      }
+
+      const after = calculator.getTotalDistance();
+      expect(after - before).toBeLessThan(25); // ~15 m run after resuming
+      expect(calculator.getElapsedTime()).toBeGreaterThan(130); // clock kept
+    });
+
+    test('reports whether a fix was used', () => {
+      expect(calculator.addLocation({ lat: 40.7, lng: -73.9, accuracy: 500,
+                                      timestamp: 1000 })).toBe(false);
+      expect(calculator.addLocation({ lat: 40.7, lng: -73.9, accuracy: 5,
+                                      timestamp: 2000 })).toBe(true);
+      expect(calculator.hasSpeed()).toBe(false);
+      expect(calculator.addLocation({ lat: 40.70003, lng: -73.9, accuracy: 5,
+                                      timestamp: 3000 })).toBe(true);
+      expect(calculator.hasSpeed()).toBe(true);
+    });
+  });
+
   describe('getCurrentPace', () => {
     test('returns 0 with insufficient data', () => {
       expect(calculator.getCurrentPace()).toBe(0);

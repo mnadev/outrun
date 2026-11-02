@@ -15,6 +15,7 @@ var StravaAuth = require('./strava_auth');
 var StravaSegments = require('./strava_segments');
 var ServerClient = require('./server_client');
 var GhostRacing = require('./ghost_racing');
+var GpsReport = require('./gps_report');
 
 // State
 var isTracking = false;
@@ -209,7 +210,7 @@ function startGhostRace() {
         lastGhostUpdate = 0;
         var ghost = GhostRacing.getCurrentGhost();
         var name = ghost ? ghost.name : 'Ghost';
-        sendSegmentAlert(name, name, 0); // rival appears -> watch jump scare
+        sendSegmentAlert(name, 'ghost', 0); // rival appears -> watch jump scare
     }
 }
 
@@ -235,15 +236,34 @@ function updateGhostRace(lat, lng) {
     var name = ghost ? ghost.name : 'Ghost';
 
     if (pos.ghostFinished) {
-        sendSegmentAlert(name, name + ' done', 0);
+        sendSegmentAlert(name, GhostRacing.gapLabel(pos), 0);
         GhostRacing.stopRacing();
         return;
     }
 
-    // timeDiff units are loosely defined in the module, so show a robust
-    // ahead/behind indicator rather than a possibly-miscalibrated number.
-    var label = name + (pos.timeDiff >= 0 ? ' ahead' : ' behind');
-    sendSegmentAlert(name, label, pos.timeDiff);
+    // Meters ahead (+) or behind (-), short enough for the watch.
+    sendSegmentAlert(name, GhostRacing.gapLabel(pos), pos.timeDiff);
+}
+
+/**
+ * Run a fix through the calculator and tell the watch what it means. Fixes
+ * that are rejected, or that can't yield a velocity yet, are not reported:
+ * "not moving" is only sent when the runner was measured standing still,
+ * since the watch auto-pauses on it.
+ */
+function reportFix(location) {
+    var report = GpsReport.reportForFix(paceCalculator, location, MOVE_THRESHOLD_MPS,
+        function (used) {
+            fullTrack.push({ lat: used.lat, lng: used.lng, timestamp: used.timestamp });
+        });
+    if (!report) {
+        return;
+    }
+    if (report.pace > 0) {
+        sendPaceUpdate(report.pace, report.moving);
+    } else {
+        sendMoving(report.moving);
+    }
 }
 
 /**
@@ -255,27 +275,12 @@ function handlePosition(position) {
     var lat = position.coords.latitude;
     var lng = position.coords.longitude;
 
-    var location = {
+    reportFix({
         lat: lat,
         lng: lng,
         accuracy: position.coords.accuracy,
         timestamp: position.timestamp
-    };
-
-    // Add to pace calculator
-    paceCalculator.addLocation(location);
-    fullTrack.push({ lat: lat, lng: lng, timestamp: location.timestamp });
-
-    // Get calculated pace and movement state (for auto-pause).
-    var pace = paceCalculator.getCurrentPace();
-    var moving = paceCalculator.getCurrentSpeed() >= MOVE_THRESHOLD_MPS;
-
-    if (pace > 0) {
-        sendPaceUpdate(pace, moving);
-    } else {
-        // Stopped (or no pace yet): keep the watch's auto-pause in sync.
-        sendMoving(moving);
-    }
+    });
 
     // Segment detection (only if Strava is connected)
     if (StravaAuth.isAuthenticated()) {
@@ -355,25 +360,16 @@ function startDebugSimulator() {
 
         debugLat += deltaLat;
         debugLng += deltaLat * 0.2;
-        debugPaceOffset = ((debugPaceOffset + 1) % 40) - 20;
+        // Sweep the simulated pace through target -20..+19 s/km and back.
+        debugPaceOffset = ((debugPaceOffset + 21) % 40) - 20;
         debugHr = 125 + (debugPaceOffset * 2);
 
-        var location = {
+        reportFix({
             lat: debugLat,
             lng: debugLng,
             accuracy: 5,
             timestamp: Date.now()
-        };
-
-        paceCalculator.addLocation(location);
-        fullTrack.push({ lat: debugLat, lng: debugLng, timestamp: location.timestamp });
-        var pace = paceCalculator.getCurrentPace();
-        var moving = paceCalculator.getCurrentSpeed() >= MOVE_THRESHOLD_MPS;
-        if (pace > 0) {
-            sendPaceUpdate(pace, moving);
-        } else {
-            sendMoving(moving);
-        }
+        });
         sendHeartRate(debugHr);
         updateGhostRace(debugLat, debugLng);
     }, 1000);
@@ -383,6 +379,19 @@ function stopDebugSimulator() {
     if (debugSimulatorTimer) {
         clearInterval(debugSimulatorTimer);
         debugSimulatorTimer = null;
+    }
+}
+
+/**
+ * The emulator's geolocation only ever returns a 1 km blur, so runs there use
+ * the debug simulator instead (pypkjs reports models as "qemu_platform_*").
+ */
+function isEmulator() {
+    try {
+        var info = Pebble.getActiveWatchInfo && Pebble.getActiveWatchInfo();
+        return !!(info && info.model && info.model.indexOf('qemu') === 0);
+    } catch (e) {
+        return false;
     }
 }
 
@@ -403,7 +412,7 @@ function startTracking() {
     // Race your most recent run as a ghost rival (offline, on-phone storage).
     startGhostRace();
 
-    if (typeof navigator === 'undefined' || !navigator.geolocation) {
+    if (typeof navigator === 'undefined' || !navigator.geolocation || isEmulator()) {
         startDebugSimulator();
         return;
     }
@@ -505,10 +514,16 @@ function handleAppMessage(e) {
         pauseTracking: function () {
             isPaused = true;
             isTracking = false;
+            GhostRacing.pause();
         },
         resumeTracking: function () {
+            if (isPaused) {
+                // Don't count ground covered while paused.
+                paceCalculator.resumeAfterPause();
+            }
             isPaused = false;
             isTracking = true;
+            GhostRacing.resume();
         },
         setTargetPace: function (pace) {
             paceCalculator.setTargetPace(pace);

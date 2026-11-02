@@ -49,6 +49,7 @@ function PaceCalculator() {
   this.windowSize = 5;   // Recent smoothed points kept for the track/elapsed
   this.totalDistance = 0;
   this.startTime = null;
+  this.lastTimestamp = null; // latest accepted fix, for elapsed time
   this.currentSpeed = 0; // m/s, from the Kalman velocity estimate
   this.kalman = new GpsKalman();
 }
@@ -60,6 +61,7 @@ PaceCalculator.prototype.reset = function () {
   this.locations = [];
   this.totalDistance = 0;
   this.startTime = null;
+  this.lastTimestamp = null;
   this.currentSpeed = 0;
   this.kalman.reset();
 };
@@ -67,12 +69,13 @@ PaceCalculator.prototype.reset = function () {
 /**
  * Add a new GPS location
  * @param {Object} location - {lat, lng, accuracy, timestamp}
+ * @returns {boolean} whether the fix was used (false: rejected as noise)
  */
 PaceCalculator.prototype.addLocation = function (location) {
   // Skip inaccurate readings
   if (location.accuracy > MAX_ACCURACY_M) {
     console.log('Skipping inaccurate GPS reading: ' + location.accuracy + 'm');
-    return;
+    return false;
   }
 
   // Set start time on first accepted location
@@ -92,7 +95,7 @@ PaceCalculator.prototype.addLocation = function (location) {
     // the filter's dt.
     if (dt <= 0) {
       console.log('Skipping out-of-order GPS sample');
-      return;
+      return false;
     }
 
     // Reject implausibly fast jumps (GPS glitch / teleport) against the RAW
@@ -102,7 +105,7 @@ PaceCalculator.prototype.addLocation = function (location) {
     var rawDist = haversineDistance(prev.rawLat, prev.rawLng, rawLat, rawLng);
     if (rawDist > MAX_SPEED_MPS * dt) {
       console.log('Skipping GPS jump: ' + rawDist.toFixed(0) + 'm in ' + dt.toFixed(0) + 's');
-      return;
+      return false;
     }
 
     var est = this.kalman.update(rawLat, rawLng, location.accuracy, dt);
@@ -132,11 +135,31 @@ PaceCalculator.prototype.addLocation = function (location) {
   location.rawLng = rawLng;
 
   this.locations.push(location);
+  this.lastTimestamp = location.timestamp;
 
   // Trim to window size
   if (this.locations.length > this.windowSize) {
     this.locations.shift();
   }
+  return true;
+};
+
+/**
+ * Whether there is a velocity estimate yet (needs two accepted fixes since
+ * the start or the last resume).
+ */
+PaceCalculator.prototype.hasSpeed = function () {
+  return this.locations.length >= 2;
+};
+
+/**
+ * Pick up after a pause: the next fix starts a fresh stretch, so ground
+ * covered while paused isn't counted. Distance and the run clock are kept.
+ */
+PaceCalculator.prototype.resumeAfterPause = function () {
+  this.locations = [];
+  this.currentSpeed = 0;
+  this.kalman.reset();
 };
 
 /**
@@ -179,11 +202,10 @@ PaceCalculator.prototype.getCurrentSpeed = function () {
  * Get elapsed time in seconds
  */
 PaceCalculator.prototype.getElapsedTime = function () {
-  if (this.startTime === null || this.locations.length === 0) {
+  if (this.startTime === null || this.lastTimestamp === null) {
     return 0;
   }
-  var last = this.locations[this.locations.length - 1];
-  return Math.round((last.timestamp - this.startTime) / 1000);
+  return Math.round((this.lastTimestamp - this.startTime) / 1000);
 };
 
 /**

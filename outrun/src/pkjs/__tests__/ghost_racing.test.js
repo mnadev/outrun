@@ -41,6 +41,51 @@ describe('GhostRacing', () => {
     });
   });
 
+  describe('robustness', () => {
+    it('treats corrupted storage as no ghosts instead of throwing', () => {
+      localStorage.setItem('outrun_ghost_runs', '{not json');
+      expect(GhostRacing.loadGhosts()).toEqual([]);
+    });
+  });
+
+  describe('pausing', () => {
+    function straightGhost() {
+      // 1 km in 300 s, a point every 10 s.
+      const points = [];
+      for (let i = 0; i <= 30; i++) {
+        points.push({ lat: 40.7 + (i * 33.3) / 111000, lng: -73.9, timestamp: i * 10000 });
+      }
+      return GhostRacing.saveGhost('Last run', points, 300 * 1000, 1000);
+    }
+
+    it('freezes the ghost while you are paused', () => {
+      const ghost = straightGhost();
+      const realNow = Date.now;
+      let now = 5000000;
+      Date.now = () => now;
+      try {
+        GhostRacing.startRacing(ghost.id);
+        now += 60000; // 60 s of running, matching the ghost's pace (200 m)
+        GhostRacing.pause();
+        now += 120000; // a two-minute stop
+        GhostRacing.resume();
+        const pos = GhostRacing.getGhostPosition(0, 0, 200);
+        expect(Math.abs(pos.distanceDiff)).toBeLessThan(40);
+      } finally {
+        Date.now = realNow;
+      }
+    });
+  });
+
+  describe('gapLabel', () => {
+    it('shows meters ahead or behind, short enough for the watch', () => {
+      expect(GhostRacing.gapLabel({ distanceDiff: 12 })).toBe('ghost +12m');
+      expect(GhostRacing.gapLabel({ distanceDiff: -40 })).toBe('ghost -40m');
+      expect(GhostRacing.gapLabel({ distanceDiff: 0 })).toBe('ghost even');
+      expect(GhostRacing.gapLabel({ ghostFinished: true })).toBe('ghost done');
+    });
+  });
+
   describe('deleteGhost', () => {
     it('deletes a ghost without error', () => {
       const points = [];
