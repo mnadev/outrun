@@ -1,11 +1,18 @@
 /**
  * pace_calculator.js - Pace calculation from GPS data
  *
- * GPS fixes are run through a constant-velocity Kalman filter (gps_kalman.js):
- * distance accumulates between SMOOTHED positions (less jitter inflation) and
- * current pace comes from the filter's velocity estimate (smoother and lower-lag
- * than dividing distance over a fixed window). Gross outliers, out-of-order
- * samples, and inaccurate fixes are still rejected before the filter sees them.
+ * Speed comes from the phone's GPS chip when it measures it (coords.speed, from
+ * the Doppler shift -- far steadier than speed derived from positions), lightly
+ * smoothed. Otherwise it comes from a constant-velocity Kalman filter over the
+ * positions (gps_kalman.js). Pace is 1000 / speed.
+ *
+ * Distance is speed x time between fixes. Summing the length of the smoothed
+ * path instead ran long: the filter overshoots every bend and noise adds
+ * zig-zags. Across a gap in the fixes the straight line is counted, since the
+ * runner may have stopped meanwhile.
+ *
+ * Gross outliers, out-of-order samples and inaccurate fixes are rejected before
+ * any of this sees them.
  */
 
 var GpsKalman = require('./gps_kalman');
@@ -38,8 +45,10 @@ function toRad(deg) {
 // GPS filtering thresholds.
 var MAX_ACCURACY_M = 30;   // drop fixes worse than this
 var MAX_SPEED_MPS = 12.5;  // ~45 km/h; faster between two fixes is a GPS glitch
-var MIN_MOVE_M = 2;        // movement under 2m from the last counted point is jitter
-var STILL_SPEED_MPS = 0.5; // slower than this (smoothed) is standing still
+var STILL_SPEED_MPS = 0.5; // slower than this is standing still
+var GAP_SEC = 5;           // fixes further apart than this: count the straight line
+var CHIP_SMOOTHING = 0.3;  // weight of each new chip speed reading (~3 s average)
+var CHIP_GLITCH_MPS = 1.5; // a bare 0 straight after this speed is "unknown"
 
 /**
  * PaceCalculator - Tracks GPS positions and calculates pace
@@ -51,8 +60,11 @@ function PaceCalculator() {
   this.totalDistance = 0;
   this.startTime = null;
   this.lastTimestamp = null; // latest accepted fix, for elapsed time
-  this.anchor = null;    // last smoothed point distance was counted up to
-  this.currentSpeed = 0; // m/s, from the Kalman velocity estimate
+  this.currentSpeed = 0; // m/s: smoothed chip speed, or the filter's estimate
+  this.fixSpeed = 0;     // m/s at the latest fix, for distance
+  this.chipTrusted = false; // the phone has shown its GPS chip measures speed
+  this.chipSpeed = null; // smoothed chip speed, m/s
+  this.lastChip = null;  // the chip's previous raw reading, m/s
   this.kalman = new GpsKalman();
 }
 
@@ -64,14 +76,41 @@ PaceCalculator.prototype.reset = function () {
   this.totalDistance = 0;
   this.startTime = null;
   this.lastTimestamp = null;
-  this.anchor = null;
   this.currentSpeed = 0;
+  this.fixSpeed = 0;
+  this.chipTrusted = false;
+  this.chipSpeed = null;
+  this.lastChip = null;
   this.kalman.reset();
 };
 
 /**
+ * The phone's own speed reading for a fix, if it can be believed: a number,
+ * not negative (iOS uses -1 for "invalid"), from a phone that has shown it
+ * really measures speed (some report 0 when they don't know), and not a lone
+ * 0 straight after running speed -- that's a glitch, while 0 after 0 (or after
+ * slowing down) is a real stop.
+ * @returns {number|null} m/s, or null to use the filter's speed instead
+ */
+PaceCalculator.prototype.chipReading = function (speed) {
+  if (typeof speed !== 'number' || !isFinite(speed) || speed < 0) {
+    return null;
+  }
+  var last = this.lastChip;
+  this.lastChip = speed;
+  if (speed >= STILL_SPEED_MPS) {
+    this.chipTrusted = true;
+  }
+  if (!this.chipTrusted || (speed === 0 && last !== null && last >= CHIP_GLITCH_MPS)) {
+    return null;
+  }
+  return speed;
+};
+
+/**
  * Add a new GPS location
- * @param {Object} location - {lat, lng, accuracy, timestamp}
+ * @param {Object} location - {lat, lng, accuracy, timestamp, speed?} where
+ *     speed is the phone's own reading in m/s, if it has one
  * @returns {boolean} whether the fix was used (false: rejected as noise)
  */
 PaceCalculator.prototype.addLocation = function (location) {
@@ -111,41 +150,72 @@ PaceCalculator.prototype.addLocation = function (location) {
       return false;
     }
 
+    var gap = dt > GAP_SEC;
+    if (gap) {
+      // The filter's old velocity says nothing about a gap (you may have
+      // stopped), and coasting on it drags its speed down for a while after.
+      // Restart it from the previous fix instead: its speed becomes the
+      // average over the gap, and it re-learns from the fixes that follow.
+      this.kalman.reset();
+      this.kalman.update(prev.rawLat, prev.rawLng, prev.accuracy, 0);
+    }
     var est = this.kalman.update(rawLat, rawLng, location.accuracy, dt);
-    this.currentSpeed = est.speed;
 
-    // Distance accrues between SMOOTHED positions, measured from the last
-    // point it was counted up to: slow movement (under MIN_MOVE_M per fix)
-    // adds up over a few fixes. A noisy fix wandering while you stand still
-    // isn't counted, because the filter's speed says you aren't moving.
-    var step = haversineDistance(this.anchor.lat, this.anchor.lng, est.lat, est.lng);
-    if (step >= MIN_MOVE_M && est.speed >= STILL_SPEED_MPS) {
-      this.totalDistance += step;
-      this.anchor = { lat: est.lat, lng: est.lng };
+    var chip = this.chipReading(location.speed);
+    var speed = chip === null ? est.speed : chip;
+    if (chip === null) {
+      this.currentSpeed = est.speed;
     } else {
-      step = 0;
+      this.chipSpeed = this.chipSpeed === null
+        ? chip : this.chipSpeed + CHIP_SMOOTHING * (chip - this.chipSpeed);
+      this.currentSpeed = this.chipSpeed;
     }
 
-    location.lat = est.lat; // store smoothed position for distance/track
+    // Distance: average speed over the interval x its length -- or, across a
+    // gap, the straight line, since the runner may have stopped meanwhile.
+    var step = 0;
+    var avgSpeed = (this.fixSpeed + speed) / 2;
+    if (gap) {
+      step = rawDist;
+    } else if (avgSpeed >= STILL_SPEED_MPS) {
+      step = avgSpeed * dt;
+    }
+    this.totalDistance += step;
+    this.fixSpeed = speed;
+
+    location.lat = est.lat; // store smoothed position for the track
     location.lng = est.lng;
     location.distance = step;
   } else {
-    var first = this.kalman.update(rawLat, rawLng, location.accuracy, 0);
-    location.lat = first.lat; // equals raw on the first fix
-    location.lng = first.lng;
-    location.distance = 0;
-    this.anchor = { lat: first.lat, lng: first.lng };
-    this.currentSpeed = 0;
+    this.startStretch(location, 0);
   }
+  return this.keep(location, rawLat, rawLng);
+};
 
-  // Keep the raw fix for the next outlier check (location.lat is now smoothed).
+/**
+ * Begin a fresh stretch of fixes at this one: the start, or after a pause.
+ * The filter restarts here; speed is unknown until the next fix unless the
+ * phone measured it.
+ */
+PaceCalculator.prototype.startStretch = function (location, distance) {
+  this.kalman.reset();
+  var first = this.kalman.update(location.lat, location.lng, location.accuracy, 0);
+  var chip = this.chipReading(location.speed);
+  location.lat = first.lat; // equals raw on the first fix
+  location.lng = first.lng;
+  location.distance = distance;
+  this.currentSpeed = 0;
+  this.chipSpeed = null;
+  this.fixSpeed = chip === null ? 0 : chip;
+};
+
+// Record an accepted fix (location.lat/lng are smoothed by now; the raw fix
+// is kept for the next outlier check).
+PaceCalculator.prototype.keep = function (location, rawLat, rawLng) {
   location.rawLat = rawLat;
   location.rawLng = rawLng;
-
   this.locations.push(location);
   this.lastTimestamp = location.timestamp;
-
-  // Trim to window size
   if (this.locations.length > this.windowSize) {
     this.locations.shift();
   }
@@ -165,9 +235,8 @@ PaceCalculator.prototype.hasSpeed = function () {
  * covered while paused isn't counted. Distance and the run clock are kept.
  */
 PaceCalculator.prototype.resumeAfterPause = function () {
-  this.locations = [];
+  this.locations = []; // the next fix starts a fresh stretch
   this.currentSpeed = 0;
-  this.kalman.reset();
 };
 
 /**

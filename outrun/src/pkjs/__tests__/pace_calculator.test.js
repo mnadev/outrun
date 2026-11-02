@@ -249,6 +249,168 @@ describe('PaceCalculator', () => {
     });
   });
 
+  describe('speed sources and distance', () => {
+    const M_PER_DEG = 6371000 * Math.PI / 180;
+    const COS = Math.cos(40 * Math.PI / 180);
+
+    function makeRng(seed) {
+      return function () {
+        seed |= 0;
+        seed = (seed + 0x6D2B79F5) | 0;
+        let t = Math.imul(seed ^ (seed >>> 15), 1 | seed);
+        t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+        return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+      };
+    }
+    function gauss(r) {
+      const u = Math.max(r(), 1e-12);
+      return Math.sqrt(-2 * Math.log(u)) * Math.cos(2 * Math.PI * r());
+    }
+
+    // Feed a run given as truth samples {x, y, speed} (meters, m/s) at 1 Hz.
+    // sigma: GPS position noise (m); doppler: also report the chip's speed
+    // (with ~0.2 m/s noise), or a function(i, truth) giving the reported value.
+    function feed(samples, { sigma = 0, seed = 1, doppler = false, start = 0 } = {}) {
+      const r = makeRng(seed);
+      samples.forEach((p, i) => {
+        const fix = {
+          lat: 40 + (p.y + (sigma ? gauss(r) * sigma : 0)) / M_PER_DEG,
+          lng: -73 + (p.x + (sigma ? gauss(r) * sigma : 0)) / (M_PER_DEG * COS),
+          accuracy: sigma ? 2 * sigma : 5,
+          timestamp: 1000000 + (start + (p.t === undefined ? i : p.t)) * 1000,
+        };
+        if (typeof doppler === 'function') {
+          fix.speed = doppler(i, p);
+        } else if (doppler) {
+          fix.speed = Math.max(0, p.speed + gauss(r) * 0.2);
+        }
+        calculator.addLocation(fix);
+      });
+    }
+    function straight(v, secs) {
+      const s = [];
+      for (let t = 0; t <= secs; t++) s.push({ x: 0, y: v * t, speed: t ? v : 0 });
+      return s;
+    }
+    function track(laps, v) {
+      const st = 84.39, rad = 36.5, half = Math.PI * rad, lap = 2 * st + 2 * half;
+      const at = (d) => {
+        d %= lap;
+        if (d < st) return [d, 0];
+        d -= st;
+        if (d < half) { const a = d / rad; return [st + rad * Math.sin(a), rad - rad * Math.cos(a)]; }
+        d -= half;
+        if (d < st) return [st - d, 2 * rad];
+        d -= st;
+        const a = d / rad; return [-rad * Math.sin(a), rad + rad * Math.cos(a)];
+      };
+      const s = [];
+      for (let t = 0; t * v <= 400 * laps; t++) {
+        const [x, y] = at(v * t);
+        s.push({ x, y, speed: t ? v : 0 });
+      }
+      return s;
+    }
+    const near = (d, truth, pct) => Math.abs(d - truth) / truth * 100 <= pct;
+
+    test('a 400 m track measures true even though it curves', () => {
+      // Summing the smoothed path overshot every bend: +5% with perfect GPS.
+      feed(track(5, 4));
+      expect(near(calculator.getTotalDistance(), 2000, 2)).toBe(true);
+    });
+
+    test('a walk with noisy GPS is not inflated', () => {
+      feed(straight(1.2, 300), { sigma: 3, seed: 4 });
+      expect(near(calculator.getTotalDistance(), 360, 6)).toBe(true);
+    });
+
+    test("uses the GPS chip's speed for a steady pace", () => {
+      // 5 m of position noise makes position-derived pace swing ~±50 s/km.
+      const paces = [];
+      const r = makeRng(5);
+      straight(3, 300).forEach((p, i) => {
+        calculator.addLocation({
+          lat: 40 + (p.y + gauss(r) * 5) / M_PER_DEG,
+          lng: -73 + gauss(r) * 5 / (M_PER_DEG * COS),
+          accuracy: 10,
+          speed: Math.max(0, p.speed + gauss(r) * 0.2),
+          timestamp: 1000000 + i * 1000,
+        });
+        if (i >= 30) paces.push(calculator.getCurrentPace());
+      });
+      const steady = paces.filter((p) => Math.abs(p - 333) <= 15).length / paces.length;
+      expect(steady).toBeGreaterThan(0.8);
+    });
+
+    test("measures distance from the GPS chip's speed", () => {
+      feed(track(5, 4), { sigma: 3, seed: 9, doppler: true });
+      expect(near(calculator.getTotalDistance(), 2000, 1.5)).toBe(true);
+    });
+
+    test('falls back to the GPS positions when the phone reports no speed', () => {
+      for (const missing of [null, undefined, -1, NaN]) {
+        calculator.reset();
+        feed(straight(3, 60), { doppler: () => missing });
+        expect(near(calculator.getTotalDistance(), 180, 2)).toBe(true);
+        expect(Math.abs(calculator.getCurrentPace() - 333)).toBeLessThan(15);
+      }
+    });
+
+    test('a phone that reports 0 for "unknown speed" still measures the run', () => {
+      feed(straight(3, 60), { doppler: () => 0 });
+      expect(near(calculator.getTotalDistance(), 180, 2)).toBe(true);
+      expect(Math.abs(calculator.getCurrentPace() - 333)).toBeLessThan(15);
+    });
+
+    test('a lone 0 from the chip mid-run is treated as unknown', () => {
+      feed(straight(3, 120), { doppler: (i, p) => (i % 5 === 0 ? 0 : p.speed) });
+      expect(near(calculator.getTotalDistance(), 360, 2)).toBe(true);
+      expect(Math.abs(calculator.getCurrentPace() - 333)).toBeLessThan(15);
+    });
+
+    test('notices a stop quickly when the chip reads 0 standing still', () => {
+      // Running 3 m/s, then a dead stop; many chips report exactly 0 at rest.
+      let noticed = null;
+      for (let t = 0; t <= 90; t++) {
+        const stopped = t > 60;
+        calculator.addLocation({
+          lat: 40 + Math.min(t, 60) * 3 / M_PER_DEG,
+          lng: -73,
+          accuracy: 5,
+          speed: stopped ? 0 : 3,
+          timestamp: 1000000 + t * 1000,
+        });
+        if (stopped && noticed === null && calculator.getCurrentSpeed() < 0.5) {
+          noticed = t - 60;
+        }
+      }
+      expect(noticed).not.toBeNull();
+      expect(noticed).toBeLessThanOrEqual(8);
+    });
+
+    test('a GPS gap while you stood still adds nothing', () => {
+      // Run 60 s, lose GPS for 30 s standing at a light, then run 30 s more.
+      const run = straight(3, 60).map((p, t) => ({ ...p, t }));
+      const after = straight(3, 30).slice(1).map((p, i) => ({ ...p, y: 180 + p.y, t: 91 + i }));
+      for (const doppler of [false, true]) {
+        calculator.reset();
+        feed(run.concat(after), { doppler });
+        expect(near(calculator.getTotalDistance(), 270, 3)).toBe(true);
+      }
+    });
+
+    test('a GPS gap while running still counts the ground covered', () => {
+      // 20 s without a fix under a bridge, still running at 3 m/s.
+      const before = straight(3, 60).map((p, t) => ({ ...p, t }));
+      const after = straight(3, 40).slice(21).map((p, i) => ({ ...p, y: 180 + p.y, t: 81 + i }));
+      for (const doppler of [false, true]) {
+        calculator.reset();
+        feed(before.concat(after), { doppler });
+        expect(near(calculator.getTotalDistance(), 300, 3)).toBe(true);
+      }
+    });
+  });
+
   describe('pausing', () => {
     const north = (m) => 40.7580 + m / 111000;
 

@@ -280,6 +280,9 @@ function handlePosition(position) {
         lat: lat,
         lng: lng,
         accuracy: position.coords.accuracy,
+        // The GPS chip's own speed (m/s), when the phone provides it: far
+        // steadier than speed worked out from positions.
+        speed: position.coords.speed,
         timestamp: position.timestamp
     });
 
@@ -369,6 +372,7 @@ function startDebugSimulator() {
             lat: debugLat,
             lng: debugLng,
             accuracy: 5,
+            speed: metersPerSecond,
             timestamp: Date.now()
         });
         sendHeartRate(debugHr);
