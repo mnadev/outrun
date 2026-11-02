@@ -38,7 +38,8 @@ function toRad(deg) {
 // GPS filtering thresholds.
 var MAX_ACCURACY_M = 30;   // drop fixes worse than this
 var MAX_SPEED_MPS = 12.5;  // ~45 km/h; faster between two fixes is a GPS glitch
-var MIN_MOVE_M = 2;        // ignore sub-2m movement as stationary jitter
+var MIN_MOVE_M = 2;        // movement under 2m from the last counted point is jitter
+var STILL_SPEED_MPS = 0.5; // slower than this (smoothed) is standing still
 
 /**
  * PaceCalculator - Tracks GPS positions and calculates pace
@@ -50,6 +51,7 @@ function PaceCalculator() {
   this.totalDistance = 0;
   this.startTime = null;
   this.lastTimestamp = null; // latest accepted fix, for elapsed time
+  this.anchor = null;    // last smoothed point distance was counted up to
   this.currentSpeed = 0; // m/s, from the Kalman velocity estimate
   this.kalman = new GpsKalman();
 }
@@ -62,6 +64,7 @@ PaceCalculator.prototype.reset = function () {
   this.totalDistance = 0;
   this.startTime = null;
   this.lastTimestamp = null;
+  this.anchor = null;
   this.currentSpeed = 0;
   this.kalman.reset();
 };
@@ -111,13 +114,17 @@ PaceCalculator.prototype.addLocation = function (location) {
     var est = this.kalman.update(rawLat, rawLng, location.accuracy, dt);
     this.currentSpeed = est.speed;
 
-    // Distance between consecutive SMOOTHED positions; sub-threshold steps are
-    // treated as residual jitter so standing still doesn't accrue distance.
-    var step = haversineDistance(prev.lat, prev.lng, est.lat, est.lng);
-    if (step < MIN_MOVE_M) {
+    // Distance accrues between SMOOTHED positions, measured from the last
+    // point it was counted up to: slow movement (under MIN_MOVE_M per fix)
+    // adds up over a few fixes. A noisy fix wandering while you stand still
+    // isn't counted, because the filter's speed says you aren't moving.
+    var step = haversineDistance(this.anchor.lat, this.anchor.lng, est.lat, est.lng);
+    if (step >= MIN_MOVE_M && est.speed >= STILL_SPEED_MPS) {
+      this.totalDistance += step;
+      this.anchor = { lat: est.lat, lng: est.lng };
+    } else {
       step = 0;
     }
-    this.totalDistance += step;
 
     location.lat = est.lat; // store smoothed position for distance/track
     location.lng = est.lng;
@@ -127,6 +134,7 @@ PaceCalculator.prototype.addLocation = function (location) {
     location.lat = first.lat; // equals raw on the first fix
     location.lng = first.lng;
     location.distance = 0;
+    this.anchor = { lat: first.lat, lng: first.lng };
     this.currentSpeed = 0;
   }
 
@@ -256,6 +264,9 @@ PaceCalculator.prototype.getGpsTrack = function () {
     };
   });
 };
+
+// Shared with the auto-pause decision, so "standing still" means one thing.
+PaceCalculator.STILL_SPEED_MPS = STILL_SPEED_MPS;
 
 module.exports = PaceCalculator;
 

@@ -168,6 +168,68 @@ describe('PaceCalculator', () => {
       expect(speed).toBeLessThan(3.5);
     });
 
+    // A clean straight track at `mps` with one fix per second for `seconds`.
+    function runAt(mps, seconds) {
+      const base = 1000000;
+      let lat = 40.0;
+      calculator.addLocation({ lat, lng: -73.0, accuracy: 5, timestamp: base });
+      for (let i = 1; i <= seconds; i++) {
+        lat += mps / M_PER_DEG;
+        calculator.addLocation({ lat, lng: -73.0, accuracy: 5, timestamp: base + i * 1000 });
+      }
+    }
+
+    test('counts a slow jog (12:00/km) with one fix per second', () => {
+      // 1.4 m/s moves less than the 2 m jitter floor between fixes, which
+      // used to zero every step: slow runners recorded no distance at all.
+      runAt(1.4, 60);
+      const dist = calculator.getTotalDistance();
+      expect(dist).toBeGreaterThan(70); // true 84 m
+      expect(dist).toBeLessThan(95);
+    });
+
+    test('counts a walk with one fix per second', () => {
+      runAt(1.0, 120);
+      const dist = calculator.getTotalDistance();
+      expect(dist).toBeGreaterThan(100); // true 120 m
+      expect(dist).toBeLessThan(130);
+    });
+
+    test('a noisy fix standing still does not walk off', () => {
+      const base = 1000000;
+      const rng = makeRng(11);
+      const noiseDeg = 3 / M_PER_DEG; // ~3 m position noise each fix
+      calculator.addLocation({ lat: 40.0, lng: -73.0, accuracy: 8, timestamp: base });
+      for (let i = 1; i <= 120; i++) {
+        calculator.addLocation({
+          lat: 40.0 + (rng() - 0.5) * 2 * noiseDeg,
+          lng: -73.0 + (rng() - 0.5) * 2 * noiseDeg,
+          accuracy: 8,
+          timestamp: base + i * 1000
+        });
+      }
+      // Two minutes on the spot: a few meters of drift at most.
+      expect(calculator.getTotalDistance()).toBeLessThan(15);
+    });
+
+    test('a poor fix at a traffic light adds little', () => {
+      // Two minutes stopped with ~5 m of GPS noise: the smoothed position
+      // wanders, but the filter's speed says you're standing still.
+      const base = 1000000;
+      const rng = makeRng(3);
+      const noiseDeg = 5 / M_PER_DEG;
+      calculator.addLocation({ lat: 40.0, lng: -73.0, accuracy: 8, timestamp: base });
+      for (let i = 1; i <= 120; i++) {
+        calculator.addLocation({
+          lat: 40.0 + (rng() - 0.5) * 2 * noiseDeg,
+          lng: -73.0 + (rng() - 0.5) * 2 * noiseDeg,
+          accuracy: 8,
+          timestamp: base + i * 1000
+        });
+      }
+      expect(calculator.getTotalDistance()).toBeLessThan(25);
+    });
+
     test('noise does not massively inflate distance', () => {
       const base = 1000000;
       const rng = makeRng(7);

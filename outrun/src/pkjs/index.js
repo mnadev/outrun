@@ -49,7 +49,7 @@ var Keys = {
 };
 
 // Below this speed (m/s) the runner is treated as stopped, for auto-pause.
-var MOVE_THRESHOLD_MPS = 0.5;
+var MOVE_THRESHOLD_MPS = PaceCalculator.STILL_SPEED_MPS;
 
 // Commands from watch
 var Commands = WatchCommands.Commands;

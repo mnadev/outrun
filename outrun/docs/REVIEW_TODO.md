@@ -125,9 +125,12 @@ and registry, so instances can't overwrite each other's flash.
    working comm protocol on both sides and the round-trip can't be verified in
    the emulator (no phone), so it's higher-risk than its payoff right now. Do it
    as a dedicated change with on-device testing.
-2. **P3: GPS jitter floor vs. very slow movement.** The 2 m smoothed-step floor
-   can under-count genuine sub-0.4 m/s movement. Acceptable for a *running*
-   pacer; revisit if walking support is wanted.
+2. ~~**P3: GPS jitter floor vs. very slow movement.**~~ Fixed 2026-11-02 and
+   it was worse than noted: with ~1 fix per second the per-step 2 m floor
+   zeroed every step below 2 m/s, so anyone slower than ~8:20/km (joggers,
+   walkers) recorded no distance at all. Distance now accrues from the last
+   counted point, and only while the filter's speed says you're moving, so
+   slow movement adds up and a wandering fix at a standstill doesn't.
 
 ## Candidate further improvements (not yet done)
 
