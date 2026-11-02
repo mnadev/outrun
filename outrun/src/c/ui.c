@@ -150,18 +150,20 @@ void ui_draw_picker(GContext *ctx, GRect b, const UiPicker *p) {
   graphics_fill_rect(ctx, b, 0, GCornerNone);
 
   const bool large = UI_LARGE;
+  // Three-digit dials (heart rate) need a narrower face to fit side by side
+  // on a 144px screen; their separator is drawn as a dash.
   bool wide = strlen(p->left) > 2 || strlen(p->right) > 2;
-  const char *font = wide ? FONT_KEY_LECO_32_BOLD_NUMBERS : FONT_KEY_LECO_42_NUMBERS;
-  int16_t glyph_h = wide ? 32 : 42;
-  int16_t box_h = wide ? 42 : 50;
+  const char *font = wide ? FONT_KEY_LECO_26_BOLD_NUMBERS_AM_PM : FONT_KEY_LECO_42_NUMBERS;
+  int16_t glyph_h = wide ? 26 : 42;
+  int16_t box_h = wide ? 38 : 50;
 
   int16_t field_w = ui_text_width(p->left, font, b.size.w);
   int16_t right_w = ui_text_width(p->right, font, b.size.w);
   if (right_w > field_w) {
     field_w = right_w;
   }
-  field_w += 12;
-  int16_t sep_w = ui_text_width(p->separator, font, b.size.w) + 6;
+  field_w += wide ? 10 : 12;
+  int16_t sep_w = wide ? 16 : ui_text_width(p->separator, font, b.size.w) + 6;
   int16_t x0 = (b.size.w - (2 * field_w + sep_w)) / 2;
   int16_t row_y = b.size.h / 2 - box_h / 2 - (large ? 8 : 4);
 
@@ -190,9 +192,14 @@ void ui_draw_picker(GContext *ctx, GRect b, const UiPicker *p) {
             GRect(fields[i].origin.x, row_y + text_dy, field_w, glyph_h + 8),
             GTextAlignmentCenter, color);
   }
-  ui_text(ctx, p->separator, font,
-          GRect(x0 + field_w, row_y + text_dy, sep_w, glyph_h + 8),
-          GTextAlignmentCenter, GColorWhite);
+  if (wide) {
+    graphics_context_set_fill_color(ctx, GColorWhite);
+    graphics_fill_rect(ctx, GRect(x0 + field_w + 4, row_y + box_h / 2 - 1, sep_w - 8, 3), 0,
+                       GCornerNone);
+  } else {
+    ui_text(ctx, p->separator, font, GRect(x0 + field_w, row_y + text_dy, sep_w, glyph_h + 8),
+            GTextAlignmentCenter, GColorWhite);
+  }
 
   GRect sel = fields[p->selected ? 1 : 0];
   int16_t cx = sel.origin.x + sel.size.w / 2;

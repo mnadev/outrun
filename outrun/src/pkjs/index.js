@@ -167,7 +167,8 @@ function sendConnectedStatus() {
 }
 
 /**
- * Send segment alert to watch
+ * Send segment alert to watch. rivalName is shown as-is in the watch's
+ * context row, so keep it short: "vs Your PR", "ghost +12m".
  */
 function sendSegmentAlert(segmentName, rivalName, rivalTime) {
     // RIVAL_TIME is not sent: the watch shows the ahead/behind state baked into
@@ -306,14 +307,14 @@ function checkSegments(lat, lng) {
             var rivalName = segment.rival_name || 'Your PR';
             var rivalTime = segment.rival_time || segment.pr_time || 0;
 
-            sendSegmentAlert(segment.name, rivalName, rivalTime);
+            sendSegmentAlert(segment.name, 'vs ' + rivalName, rivalTime);
 
             // Try to fetch fresh rival info
             StravaSegments.fetchSegmentRival(segment.id).then(function (rival) {
                 if (rival) {
                     activeSegment.rival_name = rival.name;
                     activeSegment.rival_time = rival.time;
-                    sendSegmentAlert(segment.name, rival.name, rival.time);
+                    sendSegmentAlert(segment.name, 'vs ' + rival.name, rival.time);
                 }
             }).catch(function (err) {
                 console.log('Could not fetch rival: ' + err);

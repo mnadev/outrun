@@ -380,8 +380,17 @@ static const char *status_for(const RunView *v, GColor *bg) {
       *bg = BAND_GOOD;
       return "IN THE ZONE";
     }
+    // Nothing to chase: say where you are in the plan.
+    static char step[20];
+    const PlanProgress *progress = run_session_get_progress();
+    const RunPlan *plan = plan_store_get(progress->plan_index);
     *bg = BAND_CALM;
-    return v->segment ? plan_segment_label_caps(v->segment->label) : "RUNNING";
+    if (!plan) {
+      return "RUNNING";
+    }
+    snprintf(step, sizeof(step), "STEP %u OF %u", progress->segment_index + 1,
+             plan->segment_count);
+    return step;
   }
 
   if (!v->fresh) {
@@ -431,7 +440,7 @@ static void target_text(const RunView *v, char *buffer, size_t size) {
                v->segment->target_hi);
       return;
     default:
-      snprintf(buffer, size, "%s · ANY PACE", plan_segment_label_caps(v->segment->label));
+      snprintf(buffer, size, "ANY PACE");
       return;
     }
   }
@@ -455,14 +464,12 @@ typedef struct {
   uint8_t bpm; // heart rate for the context row, 0 for none
 } RunFrame;
 
-// "2/3 RUN 4:05": the plan step and what's left of it.
-static void step_text(char *buffer, size_t size, const PlanSegment *seg, uint8_t index,
+// "RUN 4:05": the plan step and what's left of it.
+static void step_text(char *buffer, size_t size, const PlanSegment *seg,
                       uint32_t remaining) {
-  const RunPlan *plan = plan_store_get(run_session_pending_plan_index());
   char left[12];
   format_remaining(left, sizeof(left), seg, remaining);
-  snprintf(buffer, size, "%u/%u %s %s", index + 1, plan ? plan->segment_count : 0,
-           plan_segment_label_caps(seg->label), left);
+  snprintf(buffer, size, "%s %s", plan_segment_label_caps(seg->label), left);
 }
 
 // Ready: who's hunting you, the pace to hold, and the head start.
@@ -486,7 +493,7 @@ static void compose_ready(const RunView *v, RunFrame *f) {
   }
   snprintf(f->sub, sizeof(f->sub), "%s", s_plan_name);
   if (v->segment) {
-    step_text(f->info, sizeof(f->info), v->segment, 0, v->segment->end_value);
+    step_text(f->info, sizeof(f->info), v->segment, v->segment->end_value);
   }
 }
 
@@ -529,8 +536,7 @@ static void compose_running(const RunView *v, RunFrame *f) {
     f->info_color = ui_dim();
   } else if (v->planned && v->segment) {
     const PlanProgress *progress = run_session_get_progress();
-    step_text(f->info, sizeof(f->info), v->segment, progress->segment_index,
-              plan_progress_remaining(progress));
+    step_text(f->info, sizeof(f->info), v->segment, plan_progress_remaining(progress));
   } else if (s_rival_active) {
     snprintf(f->info, sizeof(f->info), "%s", s_rival_buffer);
     f->info_color = ui_accent();
@@ -540,8 +546,10 @@ static void compose_running(const RunView *v, RunFrame *f) {
     snprintf(f->info, sizeof(f->info), "AVG %s", avg);
     f->info_color = ui_dim();
   }
-  // On a heart-rate step the hero is already the heart rate.
-  f->bpm = v->hr_hero ? 0 : v->bpm;
+  // Heart rate shares the row only on quick runs: on a plan the step
+  // countdown needs the room (and on heart-rate steps it's the hero); paused,
+  // the last reading is stale.
+  f->bpm = (v->planned || v->state == RUN_PAUSED) ? 0 : v->bpm;
 }
 
 static void draw_frame(GContext *ctx, const RunLayout *l, const RunView *v) {
@@ -729,7 +737,8 @@ void run_window_show_segment_alert(const char *segment_name, const char *rival_n
   (void)segment_name;
   bool was_active = s_rival_active;
   s_rival_active = true;
-  snprintf(s_rival_buffer, sizeof(s_rival_buffer), "vs %s",
+  // The phone sends display-ready text ("vs Your PR", "ghost +12m").
+  snprintf(s_rival_buffer, sizeof(s_rival_buffer), "%s",
            rival_name ? rival_name : "Rival");
   // Jump scare only when the rival first appears during a live run here.
   if (!was_active && s_window && run_session_is_active()) {

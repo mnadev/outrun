@@ -34,11 +34,27 @@ Remaining findings from the adversarial review, prioritized.
   SELECT/long-press stepping; plans open on a ready screen instead of starting
   at once; heart-rate UI is compiled out on aplite (no Pebble Health).
 
-Not verified this round: the round (chalk) and large (emery) layouts and the
-color rect (basalt) look were checked by measurement against the screen
-shapes, not on the emulator; the black-and-white 144x168 layout was checked
-on the diorite emulator. aplite's emulator doesn't boot on this machine, so
-its runtime heap was estimated from diorite (about 4KB free at build time).
+Emulator pass (2026-11-02) on basalt, chalk, diorite, emery and flint: every
+screen (home, ready, live, paused, summary, plans, plan steps, settings, both
+pickers, ghost race). It found and fixed:
+
+- **Finishing a run crashed the emulator's phone side** once a run had enough
+  GPS points to save as a ghost: the ghost was named with
+  `toLocaleDateString()`, which kills the emulator's JS engine (no locale
+  data). Now an ISO date.
+- The heart-rate picker's three-digit dials ran off a 144px screen.
+- Plan step text was cut off by the heart rate (now left out on plan runs),
+  and "WARMUP" appeared three times; the band now says "STEP 1 OF 12".
+- The ghost label lost its tail to a "vs " prefix; the phone now sends
+  display-ready rival text.
+- The paused screen showed a stale heart rate.
+
+Still unverified: aplite. Its emulator doesn't boot on this machine, so its
+runtime heap is estimated from diorite (about 4KB free at build time).
+
+Emulator tip: other sessions may run the same Pebble emulators. Running with
+a private `HOME` (and `TMPDIR`) gives this session its own emulator storage
+and registry, so instances can't overwrite each other's flash.
 
 ## Fixed in the previous review round
 
