@@ -42,6 +42,22 @@ describe('GhostRacing', () => {
   });
 
   describe('robustness', () => {
+    it('names a saved run without locale support (some JS runtimes lack it)', () => {
+      const realLocale = Date.prototype.toLocaleDateString;
+      Date.prototype.toLocaleDateString = () => { throw new Error('no Intl'); };
+      try {
+        const points = [];
+        for (let i = 0; i < 10; i++) {
+          points.push({ lat: 40.7 + i * 0.001, lng: -73.9, timestamp: i * 5000 });
+        }
+        const ghost = GhostRacing.saveGhost(null, points, 45000, 1000);
+        expect(ghost).not.toBeNull();
+        expect(ghost.name).toMatch(/^Run \d{4}-\d{2}-\d{2}$/);
+      } finally {
+        Date.prototype.toLocaleDateString = realLocale;
+      }
+    });
+
     it('treats corrupted storage as no ghosts instead of throwing', () => {
       localStorage.setItem('outrun_ghost_runs', '{not json');
       expect(GhostRacing.loadGhosts()).toEqual([]);

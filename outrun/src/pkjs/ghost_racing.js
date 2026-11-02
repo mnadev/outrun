@@ -57,7 +57,9 @@ function saveGhost(name, points, totalTime, totalDistance) {
 
   var ghost = {
     id: 'ghost_' + Date.now(),
-    name: name || 'Run ' + new Date().toLocaleDateString(),
+    // ISO date, not toLocaleDateString(): runtimes without locale support
+    // (e.g. the emulator's phone simulator) crash on that.
+    name: name || 'Run ' + new Date().toISOString().slice(0, 10),
     date: Date.now(),
     points: normalizedPoints,
     totalTime: totalTime,
