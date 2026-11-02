@@ -10,6 +10,8 @@ static PaceData s_pace_data;
 static int32_t s_lead_mm;
 // Run time the chase has been advanced to.
 static uint32_t s_advanced_to;
+// A catch counts only after you've got KILLER_REARM_M clear since the last.
+static bool s_catch_armed;
 
 // Pure function - calculates state from delta
 PaceState pace_calculate_state(int32_t delta) {
@@ -28,8 +30,8 @@ PaceState pace_calculate_state(int32_t delta) {
   }
 }
 
-bool pace_close_call(int32_t lead_m) {
-  return lead_m > 0 && lead_m < KILLER_CLOSE_CALL_M;
+bool pace_stalker_close(int32_t lead_m) {
+  return lead_m >= 0 && lead_m < KILLER_CLOSE_CALL_M;
 }
 
 static int32_t clamp_target(int32_t target_pace_sec_per_km) {
@@ -72,11 +74,11 @@ bool pace_engine_is_fresh(uint32_t now_sec) {
          now_sec - s_pace_data.last_pace_sec <= PACE_STALE_SEC;
 }
 
-void pace_engine_advance(uint32_t now_sec, bool chasing) {
+bool pace_engine_advance(uint32_t now_sec, bool chasing) {
   uint32_t dt = now_sec > s_advanced_to ? now_sec - s_advanced_to : 0;
   s_advanced_to = now_sec;
   if (!chasing || dt == 0 || !pace_engine_is_fresh(now_sec)) {
-    return;
+    return false;
   }
   if (dt > PACE_STALE_SEC) {
     dt = PACE_STALE_SEC; // never stretch one pace across a long gap
@@ -87,7 +89,7 @@ void pace_engine_advance(uint32_t now_sec, bool chasing) {
   int32_t target = s_pace_data.target_pace_sec_per_km;
   int32_t delta = current - target;
   if (delta >= -PACE_TOLERANCE_SOFT && delta <= PACE_TOLERANCE_SOFT) {
-    return; // on target: hold the lead steady
+    return false; // on target: hold the lead steady
   }
 
   // Gap change = (your speed - its speed) * time, speeds in mm/s.
@@ -104,6 +106,18 @@ void pace_engine_advance(uint32_t now_sec, bool chasing) {
   if (s_pace_data.distance_from_killer < s_pace_data.closest_call) {
     s_pace_data.closest_call = s_pace_data.distance_from_killer;
   }
+
+  if (s_pace_data.distance_from_killer == 0 && s_catch_armed) {
+    s_catch_armed = false;
+    if (s_pace_data.catches < UINT8_MAX) {
+      s_pace_data.catches++;
+    }
+    return true;
+  }
+  if (s_pace_data.distance_from_killer >= KILLER_REARM_M) {
+    s_catch_armed = true;
+  }
+  return false;
 }
 
 const PaceData *pace_engine_get_data(void) { return &s_pace_data; }
@@ -121,5 +135,7 @@ void pace_engine_reset(void) {
   s_pace_data.state = PACE_ON_TARGET;
   s_pace_data.has_pace = false;
   s_pace_data.chased = false;
+  s_pace_data.catches = 0;
+  s_catch_armed = true;
   s_pace_data.last_pace_sec = 0;
 }

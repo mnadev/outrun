@@ -262,7 +262,9 @@ void run_session_tick(void) {
   }
 
   // The stalker only runs when there's a pace to hold, and only on live pace.
-  pace_engine_advance(now, run_session_has_pace_target());
+  if (pace_engine_advance(now, run_session_has_pace_target())) {
+    feedback_fire(HAPTIC_CAUGHT);
+  }
 
   bool fresh = pace_engine_is_fresh(now);
   AlertInput input;

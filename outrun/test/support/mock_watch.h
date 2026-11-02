@@ -27,6 +27,8 @@ void mock_watch_set_hr(uint8_t bpm, bool available);
 
 /** Inspection helpers. */
 uint32_t mock_watch_play_count(void);
+/** How many times this exact pattern was played since the last reset. */
+uint32_t mock_watch_play_count_of(const HapticPattern *pattern);
 uint32_t mock_watch_cancel_count(void);
 const HapticPattern *mock_watch_last_pattern(void);
 

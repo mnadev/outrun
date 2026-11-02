@@ -5,9 +5,11 @@ shows targets and buzzes when you drift off pace or heart rate.
 
 ## What it does
 
-- **Phone → watch pace & distance** — PebbleKit JS uses GPS to compute current
-  pace and total distance (smoothed with a constant-velocity Kalman filter), sent
-  to the watch over Bluetooth. The watch shows "Acquiring GPS" until a real fix
+- **Phone → watch pace & distance** — PebbleKit JS uses the GPS chip's own
+  speed reading when the phone provides it (steadier than speed worked out from
+  positions), else a constant-velocity Kalman filter over the fixes. Distance is
+  speed × time, so bends and GPS noise don't inflate it. Sent to the watch over
+  Bluetooth. The watch shows "Acquiring GPS" until a real fix
   arrives instead of faking it, and **auto-pauses** when you stop.
 - **On-watch HR** — Pebble Health (Pebble 2 / Time 2) samples heart rate during
   a run; zone shown on screen.
@@ -17,7 +19,10 @@ shows targets and buzzes when you drift off pace or heart rate.
   start; the chase meter shows the real gap in meters and the summary says
   whether you escaped. It only chases on steps with a pace target (not
   warmups, cooldowns or heart-rate steps). Theme voice and a chase heartbeat
-  when you fall behind. A ghost rival races your last run (offline).
+  when you fall behind; inside 30 m the meter pulses. If it catches you the
+  watch buzzes and the meter keeps flashing until you break free (run faster
+  than target), and the summary counts the catches. A ghost rival races your
+  last run (offline).
 - **Structured plans** — Preset workouts (easy, tempo, zone 2) with segment
   targets; works offline with built-in defaults.
 

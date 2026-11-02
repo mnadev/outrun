@@ -2,6 +2,30 @@
 
 Remaining findings from the adversarial review, prioritized.
 
+## Pace and distance accuracy (2026-11-02)
+
+Measured on simulated runs through the real code (1 fix/s, ~3 m GPS noise):
+
+- **Distance ran long** (+5% on a noise-free 400 m track, +6-16% with noise;
+  the filter overshoots every bend). It's now speed x time between fixes,
+  and the straight line across a gap (where you may have stopped). After a
+  gap the filter restarts from the previous fix, so it doesn't coast on a
+  stale speed. Positions only: within ~1-4%.
+- **Pace jittered ±27-49 s/km** against the app's ±10 s/km bands. The phone's
+  GPS chip speed (coords.speed, Doppler) is now used when the phone provides
+  it: ±11 s/km, surges in 3 s, distance within 0.5%, stops noticed in 7 s.
+  A phone has to report a real speed once before its readings are trusted
+  (some report 0 for "unknown"), and a lone 0 straight after running speed
+  is treated as a glitch.
+- **Unverified on hardware:** whether the Pebble phone apps pass
+  coords.speed through to PebbleKit JS. If they don't, the app falls back to
+  positions (distance fixed, pace still jittery). Check by logging
+  `position.coords.speed` on a short walk.
+
+Getting caught now buzzes (once per catch; you must get 10 m clear before
+another counts), the meter keeps flashing while caught, and an escaped
+summary says how many times you were caught.
+
 ## Fixed in the bugs + redesign round (2026-11-01)
 
 - **P0: build broken.** `package.json` version `1.0.1`: Pebble needs a patch

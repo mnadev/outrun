@@ -30,6 +30,9 @@ static const uint32_t RUN_PAUSED[] = {200};
 static const uint32_t RUN_RESUMED[] = {60, 80, 60};
 static const uint32_t PLAN_COMPLETE[] = {300, 100, 300, 100, 600};
 
+// Caught: two jolts, then it doesn't let go.
+static const uint32_t CAUGHT[] = {150, 80, 150, 80, 900};
+
 #define PAT(arr)                                                               \
   { .durations = (arr), .count = (uint32_t)PATTERN_COUNT(arr) }
 
@@ -47,6 +50,7 @@ static const HapticPattern PATTERNS[HAPTIC_EVENT_COUNT] = {
     [HAPTIC_RUN_PAUSED] = PAT(RUN_PAUSED),
     [HAPTIC_RUN_RESUMED] = PAT(RUN_RESUMED),
     [HAPTIC_PLAN_COMPLETE] = PAT(PLAN_COMPLETE),
+    [HAPTIC_CAUGHT] = PAT(CAUGHT),
 };
 
 const HapticPattern *haptic_pattern_for(HapticEvent event) {

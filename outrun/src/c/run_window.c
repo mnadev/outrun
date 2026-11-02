@@ -27,8 +27,9 @@
 
 // After this long with no pace ever, "Acquiring GPS" becomes "No GPS signal".
 #define GPS_ACQUIRE_GRACE_SEC 30
-// A close call pulses the chase meter at the rapid-heartbeat beat, so it
-// reads as danger in motion: with a red accent, and on black-and-white screens.
+// With the stalker close (or on you) the chase meter pulses at the
+// rapid-heartbeat beat, so it reads as danger in motion: with a red accent, and
+// on black-and-white screens.
 #define METER_PULSE_MS 500
 // How long the target line stays highlighted after UP/DOWN.
 #define TARGET_FLASH_SEC 2
@@ -218,7 +219,7 @@ static void draw_top(GContext *ctx, const RunLayout *l, const char *left,
 // The chase: a track from the stalker's furthest point to you. The gap
 // between you is lit; the stalker is a silhouette with glowing eyes that
 // slides toward you as your lead shrinks. Frozen (dimmed) without live pace;
-// pulsing on a close call.
+// pulsing while it's close or has you.
 static void draw_meter(GContext *ctx, const RunLayout *l, int32_t lead_m,
                        bool live) {
   GRect r = l->meter;
@@ -237,9 +238,9 @@ static void draw_meter(GContext *ctx, const RunLayout *l, int32_t lead_m,
   }
   int16_t k_x = you_x - (int16_t)(((int32_t)(you_x - far_x) * lead) / KILLER_MAX_LEAD_M);
 
-  // Close call: the gap is too small to carry the pulse alone, so the whole
-  // meter flashes a frame on the bright beat.
-  bool close = live && pace_close_call(lead);
+  // Close or caught: the gap is too small (or gone) to carry the pulse, so the
+  // whole meter flashes a frame on the bright beat.
+  bool close = live && pace_stalker_close(lead);
   bool bright = close && !s_pulse_dim;
   GColor alarm = PBL_IF_COLOR_ELSE(GColorRed, GColorWhite);
   if (bright) {
@@ -642,6 +643,9 @@ static void draw_summary(GContext *ctx, GRect b, const RunLayout *l, const RunVi
   if (!has_pace) {
     snprintf(line, sizeof(line), "%s",
              s_plan_name[0] ? s_plan_name : (v->pace->has_pace ? "Run complete" : "No GPS pace"));
+  } else if (escaped && v->pace->catches > 0) {
+    snprintf(line, sizeof(line), "%ldm lead · caught %ux",
+             (long)v->pace->distance_from_killer, v->pace->catches);
   } else if (escaped) {
     snprintf(line, sizeof(line), "%ldm lead · closest %ldm",
              (long)v->pace->distance_from_killer, (long)v->pace->closest_call);
@@ -750,10 +754,11 @@ static void stop_pulse(void) {
   s_pulse_dim = false;
 }
 
-// The meter pulses only while there's a live chase and the stalker is close.
+// The meter pulses only while there's a live chase and the stalker is close
+// or has you.
 static void update_pulse(const RunView *v) {
   bool want = v->state == RUN_ACTIVE && v->chasing && v->fresh &&
-              pace_close_call(v->pace->distance_from_killer);
+              pace_stalker_close(v->pace->distance_from_killer);
   if (want && !s_pulse_timer) {
     s_pulse_dim = false;
     s_pulse_timer = app_timer_register(METER_PULSE_MS, pulse_timer_callback, NULL);

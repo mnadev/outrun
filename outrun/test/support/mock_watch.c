@@ -12,8 +12,13 @@ static bool s_hr_available;
 static uint32_t s_play_count;
 static uint32_t s_cancel_count;
 static const HapticPattern *s_last_pattern;
+#define MOCK_HISTORY 256
+static const HapticPattern *s_history[MOCK_HISTORY];
 
 static void mock_play(const HapticPattern *pattern) {
+  if (s_play_count < MOCK_HISTORY) {
+    s_history[s_play_count] = pattern;
+  }
   s_play_count++;
   s_last_pattern = pattern;
 }
@@ -59,6 +64,16 @@ void mock_watch_set_hr(uint8_t bpm, bool available) {
 }
 
 uint32_t mock_watch_play_count(void) { return s_play_count; }
+
+uint32_t mock_watch_play_count_of(const HapticPattern *pattern) {
+  uint32_t n = 0;
+  for (uint32_t i = 0; i < s_play_count && i < MOCK_HISTORY; i++) {
+    if (s_history[i] == pattern) {
+      n++;
+    }
+  }
+  return n;
+}
 
 uint32_t mock_watch_cancel_count(void) { return s_cancel_count; }
 

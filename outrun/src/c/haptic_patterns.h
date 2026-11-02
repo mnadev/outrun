@@ -33,6 +33,7 @@ typedef enum {
   HAPTIC_RUN_PAUSED,    // run paused (button or auto-pause)
   HAPTIC_RUN_RESUMED,   // run resumed
   HAPTIC_PLAN_COMPLETE, // last plan step done; the run is over
+  HAPTIC_CAUGHT,        // the stalker caught you
   HAPTIC_EVENT_COUNT
 } HapticEvent;
 

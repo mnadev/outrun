@@ -113,6 +113,14 @@ void test_stale_pace_stops_pace_alerts(void) {
   TEST_ASSERT_EQUAL_UINT32(buzzes, mock_watch_play_count());
 }
 
+void test_getting_caught_buzzes_once(void) {
+  run_session_prepare_quick();
+  run_session_start_quick();
+  seconds(240, 450); // 7:30/km against a 5:00/km stalker: caught ~90 s in
+  TEST_ASSERT_EQUAL_INT32(0, pace_engine_get_data()->distance_from_killer);
+  TEST_ASSERT_EQUAL_UINT32(1, mock_watch_play_count_of(haptic_pattern_for(HAPTIC_CAUGHT)));
+}
+
 // --- Pausing ----------------------------------------------------------------
 
 void test_manual_pause_and_resume_tell_the_phone_and_buzz(void) {
@@ -222,6 +230,7 @@ int main(void) {
   RUN_TEST(test_quick_run_after_a_plan_uses_the_saved_target);
   RUN_TEST(test_slow_running_lets_the_stalker_gain);
   RUN_TEST(test_stale_pace_stops_pace_alerts);
+  RUN_TEST(test_getting_caught_buzzes_once);
   RUN_TEST(test_manual_pause_and_resume_tell_the_phone_and_buzz);
   RUN_TEST(test_auto_pause_and_resume_buzz);
   RUN_TEST(test_pausing_during_auto_pause_holds_the_pause);

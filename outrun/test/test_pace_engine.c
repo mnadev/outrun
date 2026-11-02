@@ -181,13 +181,58 @@ void test_a_run_without_a_chase_is_not_judged(void) {
   TEST_ASSERT_FALSE(pace_engine_get_data()->chased);
 }
 
-void test_close_call_is_a_small_lead_but_not_a_catch(void) {
-  TEST_ASSERT_FALSE(pace_close_call(KILLER_START_LEAD_M));
-  TEST_ASSERT_FALSE(pace_close_call(KILLER_CLOSE_CALL_M));
-  TEST_ASSERT_TRUE(pace_close_call(KILLER_CLOSE_CALL_M - 1));
-  TEST_ASSERT_TRUE(pace_close_call(1));
-  // Caught: there's no gap left to pulse.
-  TEST_ASSERT_FALSE(pace_close_call(0));
+void test_stalker_close_is_a_small_lead_or_a_catch(void) {
+  TEST_ASSERT_FALSE(pace_stalker_close(KILLER_START_LEAD_M));
+  TEST_ASSERT_FALSE(pace_stalker_close(KILLER_CLOSE_CALL_M));
+  TEST_ASSERT_TRUE(pace_stalker_close(KILLER_CLOSE_CALL_M - 1));
+  TEST_ASSERT_TRUE(pace_stalker_close(1));
+  // Caught: still flashing -- you have to break free.
+  TEST_ASSERT_TRUE(pace_stalker_close(0));
+}
+
+// --- Catches ---------------------------------------------------------------
+
+// Like run_at, but returns how many advances reported a catch.
+static int catches_while(int32_t pace, uint32_t from, uint32_t to) {
+  int caught = 0;
+  for (uint32_t t = from + 1; t <= to; t++) {
+    pace_engine_update(pace, t);
+    if (pace_engine_advance(t, true)) {
+      caught++;
+    }
+  }
+  return caught;
+}
+
+void test_getting_caught_is_reported_once(void) {
+  TEST_ASSERT_EQUAL_INT(1, catches_while(450, 0, 120)); // caught ~90 s in
+  TEST_ASSERT_EQUAL_INT(0, lead());
+  TEST_ASSERT_EQUAL_INT(0, catches_while(450, 120, 300)); // still caught
+  TEST_ASSERT_EQUAL_UINT8(1, pace_engine_get_data()->catches);
+}
+
+void test_a_wobble_at_zero_is_one_catch(void) {
+  catches_while(450, 0, 120);
+  // Edge a few meters clear, then fall back: the same catch, no new buzz.
+  run_at(270, 120, 130);
+  TEST_ASSERT_TRUE(lead() > 0 && lead() < KILLER_REARM_M);
+  TEST_ASSERT_EQUAL_INT(0, catches_while(450, 130, 200));
+  TEST_ASSERT_EQUAL_UINT8(1, pace_engine_get_data()->catches);
+}
+
+void test_breaking_free_then_caught_again_counts_twice(void) {
+  catches_while(450, 0, 120);
+  run_at(240, 120, 180); // pull well clear
+  TEST_ASSERT_TRUE(lead() >= KILLER_REARM_M);
+  TEST_ASSERT_EQUAL_INT(1, catches_while(450, 180, 400));
+  TEST_ASSERT_EQUAL_UINT8(2, pace_engine_get_data()->catches);
+}
+
+void test_reset_clears_catches(void) {
+  catches_while(450, 0, 120);
+  pace_engine_reset();
+  TEST_ASSERT_EQUAL_UINT8(0, pace_engine_get_data()->catches);
+  TEST_ASSERT_EQUAL_INT(1, catches_while(450, 0, 120));
 }
 
 void test_lead_never_goes_below_zero(void) {
@@ -270,7 +315,11 @@ int main(void) {
   RUN_TEST(test_stale_pace_freezes_the_chase);
   RUN_TEST(test_chase_holds_when_not_chasing);
   RUN_TEST(test_a_run_without_a_chase_is_not_judged);
-  RUN_TEST(test_close_call_is_a_small_lead_but_not_a_catch);
+  RUN_TEST(test_stalker_close_is_a_small_lead_or_a_catch);
+  RUN_TEST(test_getting_caught_is_reported_once);
+  RUN_TEST(test_a_wobble_at_zero_is_one_catch);
+  RUN_TEST(test_breaking_free_then_caught_again_counts_twice);
+  RUN_TEST(test_reset_clears_catches);
   RUN_TEST(test_lead_never_goes_below_zero);
   RUN_TEST(test_lead_never_exceeds_the_cap);
   RUN_TEST(test_closest_call_remembers_the_smallest_lead);

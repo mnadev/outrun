@@ -28,6 +28,9 @@
 #define KILLER_MAX_LEAD_M 200
 // Closer than this is a close call: the chase meter pulses.
 #define KILLER_CLOSE_CALL_M 30
+// After a catch you have to get this far clear before another one counts, so
+// a wobble at the edge isn't caught-free-caught over and over.
+#define KILLER_REARM_M 10
 
 // Pace state relative to target
 typedef enum {
@@ -46,6 +49,7 @@ typedef struct {
     PaceState state;                  // Current pace state
     bool has_pace;                    // A live pace has arrived this run
     bool chased;                      // The stalker has run at all this run
+    uint8_t catches;                  // Times it caught you this run
     uint32_t last_pace_sec;           // Run time of the latest pace
 } PaceData;
 
@@ -76,8 +80,9 @@ bool pace_engine_is_fresh(uint32_t now_sec);
 /**
  * Advance the chase clock to run time now_sec. The stalker only moves while
  * chasing (there is a pace target) and the pace is live; otherwise it holds.
+ * @return true if the stalker caught you just now
  */
-void pace_engine_advance(uint32_t now_sec, bool chasing);
+bool pace_engine_advance(uint32_t now_sec, bool chasing);
 
 /**
  * Get the current pace data.
@@ -97,10 +102,9 @@ void pace_engine_adjust_target(int32_t delta_sec);
 void pace_engine_reset(void);
 
 /**
- * Whether a lead is a close call: the stalker is within KILLER_CLOSE_CALL_M
- * but hasn't caught you (at 0 there's no gap left to show).
+ * Whether the stalker is close: within KILLER_CLOSE_CALL_M, or has you.
  */
-bool pace_close_call(int32_t lead_m);
+bool pace_stalker_close(int32_t lead_m);
 
 /**
  * Calculate pace state from delta (pure function for testing).
