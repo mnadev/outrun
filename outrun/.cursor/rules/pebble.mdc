@@ -52,7 +52,7 @@ The `--vnc` flag enables a VNC-based display backend that doesn't require X11.
 src/c/           - C source files for the watchapp
 src/pkjs/        - PebbleKitJS files (currently empty)
 worker_src/c/    - Worker source files (optional, not present)
-resources/       - Images, fonts, and other resources (not present)
+resources/       - Launcher icon and home wordmark (written by ../brand/build_brand.py)
 ```
 ## Configuration
 
