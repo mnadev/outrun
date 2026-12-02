@@ -255,9 +255,10 @@ static void draw_meter(GContext *ctx, const RunLayout *l, int32_t lead_m,
     graphics_draw_pixel(ctx, GPoint(x + 1, cy));
   }
 
-  // The lit gap: throbs red to deep red on a close call (on black-and-white
+  // The lit gap, in a deep shade of the stalker's own color so the meters
+  // read on it: throbs red to deep red on a close call (on black-and-white
   // screens it flashes between solid and outline).
-  GColor fill = ui_accent();
+  GColor fill = ui_shade(ui_stalker());
   bool hollow = false;
 #if defined(PBL_COLOR)
   if (!live) {
@@ -513,7 +514,13 @@ static void compose_ready(const RunView *v, RunFrame *f) {
   if (!v->planned) {
     settings_format_pace(f->hero, sizeof(f->hero), v->pace->target_pace_sec_per_km);
     snprintf(f->sub, sizeof(f->sub), "TARGET PACE %s", settings_unit_suffix());
+#if UI_FRILLS
+    // UP/DOWN show as a stepper beside the pace (draw_frame).
+    snprintf(f->info, sizeof(f->info), "%ldm HEAD START",
+             (long)v->pace->distance_from_killer);
+#else
     snprintf(f->info, sizeof(f->info), "UP/DOWN to adjust");
+#endif
     return;
   }
   if (v->chasing) {
@@ -592,6 +599,16 @@ static void draw_frame(GContext *ctx, const RunLayout *l, const RunView *v) {
   }
   draw_top(ctx, l, f.top_left, f.top_right, f.top_color);
   ui_text(ctx, f.hero, l->hero_font, l->hero, GTextAlignmentCenter, f.hero_color);
+  if (UI_FRILLS && v->state == RUN_IDLE && !v->planned) {
+    // A quick run's pace is UP/DOWN away: a stepper beside the number, on
+    // the side the buttons are.
+    int16_t text_w = ui_text_width(f.hero, l->hero_font, l->hero.size.w);
+    int16_t half = UI_LARGE ? 6 : 5;
+    int16_t cx = l->hero.origin.x + (l->hero.size.w + text_w) / 2 + half + 5;
+    int16_t cy = l->hero.origin.y + 29; // middle of the digits
+    ui_draw_chevron(ctx, GPoint(cx, cy - half - 2), half, true, ui_accent());
+    ui_draw_chevron(ctx, GPoint(cx, cy + half + 2), half, false, ui_accent());
+  }
   ui_text(ctx, f.sub, l->sub_font, l->sub, GTextAlignmentCenter, f.sub_color);
   draw_meter(ctx, l, v->pace->distance_from_killer, f.meter_live);
   draw_info(ctx, l, f.info, f.info_color, f.bpm, hr_color(v));
@@ -619,7 +636,6 @@ static void draw_summary(GContext *ctx, GRect b, const RunLayout *l, const RunVi
 
   bool round = UI_ROUND;
   bool large = UI_LARGE;
-  int16_t band_h = round ? 54 : (large ? 44 : 36);
 
   GColor bg = ui_accent();
   const char *verdict = "FINISHED";
@@ -630,14 +646,6 @@ static void draw_summary(GContext *ctx, GRect b, const RunLayout *l, const RunVi
 #if !defined(PBL_COLOR)
   bg = GColorWhite;
 #endif
-  if (round) {
-    // The top of the circle is narrow: a smaller verdict, set low in the band.
-    ui_band(ctx, GRect(0, 0, b.size.w, band_h), bg, NULL, FONT_KEY_GOTHIC_24_BOLD, 24);
-    ui_band(ctx, GRect(0, 20, b.size.w, band_h - 20), bg, verdict, FONT_KEY_GOTHIC_24_BOLD,
-            24);
-  } else {
-    ui_band(ctx, GRect(0, 0, b.size.w, band_h), bg, verdict, FONT_KEY_GOTHIC_28_BOLD, 28);
-  }
 
   char line[40];
   if (!has_pace) {
@@ -652,10 +660,28 @@ static void draw_summary(GContext *ctx, GRect b, const RunLayout *l, const RunVi
   } else {
     snprintf(line, sizeof(line), "%s got you", v->theme->stalker_name);
   }
-  int16_t line_y = band_h + (round ? 0 : 2);
-  ui_text(ctx, line, large ? FONT_KEY_GOTHIC_18_BOLD : FONT_KEY_GOTHIC_14_BOLD,
-          GRect(round ? 18 : 2, line_y, b.size.w - (round ? 36 : 4), 20),
-          GTextAlignmentCenter, ui_dim());
+
+  int16_t grid_y;
+  if (round) {
+    // The top of the circle is narrow: a smaller verdict, set low in the band,
+    // and the story of the chase under it.
+    ui_band(ctx, GRect(0, 0, b.size.w, 54), bg, NULL, FONT_KEY_GOTHIC_24_BOLD, 24);
+    ui_band(ctx, GRect(0, 20, b.size.w, 34), bg, verdict, FONT_KEY_GOTHIC_24_BOLD, 24);
+    ui_text(ctx, line, FONT_KEY_GOTHIC_14_BOLD, GRect(18, 54, b.size.w - 36, 20),
+            GTextAlignmentCenter, ui_dim());
+    grid_y = 74;
+  } else {
+    // The verdict and the story of the chase: one block in the verdict's color.
+    int16_t block_h = large ? 62 : 50;
+    GColor ink = ui_text_on(bg);
+    graphics_context_set_fill_color(ctx, bg);
+    graphics_fill_rect(ctx, GRect(0, 0, b.size.w, block_h), 0, GCornerNone);
+    ui_text(ctx, verdict, FONT_KEY_GOTHIC_28_BOLD, GRect(2, large ? 1 : -1, b.size.w - 4, 34),
+            GTextAlignmentCenter, ink);
+    ui_text(ctx, line, large ? FONT_KEY_GOTHIC_18_BOLD : FONT_KEY_GOTHIC_14_BOLD,
+            GRect(2, large ? 32 : 27, b.size.w - 4, 22), GTextAlignmentCenter, ink);
+    grid_y = block_h + (large ? 8 : 6);
+  }
 
   // Stats grid: time, distance, average pace, and average heart rate if known.
   char values[4][12];
@@ -677,7 +703,6 @@ static void draw_summary(GContext *ctx, GRect b, const RunLayout *l, const RunVi
   const char *value_font = large ? FONT_KEY_GOTHIC_28_BOLD : FONT_KEY_GOTHIC_24_BOLD;
   int16_t label_h = large ? 20 : 16;
   int16_t cell_h = large ? 52 : 42;
-  int16_t grid_y = line_y + (large ? 26 : 20);
   int16_t inset = round ? 20 : 6;
   int16_t col_w = (b.size.w - 2 * inset) / 2;
   for (int i = 0; i < cells; i++) {

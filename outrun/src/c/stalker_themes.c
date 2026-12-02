@@ -55,7 +55,8 @@ static const ThemeConfig THEMES[THEME_COUNT] = {
      .behind_message = "IT HOWLS!",
      .ahead_message = "AHEAD OF IT!"}};
 
-// Color getters (can't use GColor in static init)
+// Color getters (can't use GColor in static init). The classic slasher's
+// blood red is Outrun's own color, the one in the logo.
 GColor themes_get_primary_color(StalkerTheme theme) {
   switch (theme) {
   case THEME_PARANORMAL:
@@ -67,7 +68,7 @@ GColor themes_get_primary_color(StalkerTheme theme) {
   case THEME_WEREWOLF:
     return GColorLightGray;
   default:
-    return GColorWhite;
+    return GColorRed;
   }
 }
 

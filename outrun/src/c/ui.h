@@ -39,6 +39,16 @@ typedef enum {
 #define UI_HAS_HR 0
 #endif
 
+// Aplite has 24KB for code, data and heap together, and scrolling a list
+// already took it near the bottom of its heap. So the touches that are only
+// there to delight (blinking eyes, row icons, the pace stepper, drawn list
+// rows with switches) compile out there, the same way heart-rate UI does.
+#if defined(PBL_PLATFORM_APLITE)
+#define UI_FRILLS 0
+#else
+#define UI_FRILLS 1
+#endif
+
 // --- Palette -------------------------------------------------------------
 // Everything sits on black. On black-and-white watches every "color" is white
 // and emphasis comes from inverting (white band, black text) instead of hue.
@@ -55,6 +65,9 @@ GColor ui_stalker(void);
 GColor ui_pace_color(PaceState state);
 /** Black or white, whichever reads on the given background. */
 GColor ui_text_on(GColor background);
+/** A deeper shade of a color, for a fill with text on it (black-and-white
+ *  watches keep the color as it is). */
+GColor ui_shade(GColor color);
 
 // --- Text ----------------------------------------------------------------
 
@@ -73,13 +86,17 @@ void ui_band(GContext *ctx, GRect box, GColor background, const char *text,
 
 // --- Glyphs --------------------------------------------------------------
 
-/** A dark silhouette with two glowing eyes (the stalker), centered on c. */
+/**
+ * The stalker's eyes, as in the logo: two angry slits, `rows` tall and `w`
+ * wide, each row a pixel nearer the middle. `left_x` and `right_x` are where
+ * the left and right eye start on the top row `y`.
+ */
+void ui_draw_slit_eyes(GContext *ctx, int16_t left_x, int16_t right_x, int16_t y,
+                       int16_t w, int16_t rows, GColor color);
+
+/** A dark round head with two glowing eyes (the stalker), centered on c. */
 void ui_draw_stalker(GContext *ctx, GPoint c, int16_t radius, GColor body,
                      GColor eyes);
-
-/** Two glowing eyes only, centered on c (the wordmark/home mark). */
-void ui_draw_eyes(GContext *ctx, GPoint c, int16_t eye_r, int16_t spacing,
-                  GColor color);
 
 /** A small filled heart whose top-left is at origin, size px wide. */
 void ui_draw_heart(GContext *ctx, GPoint origin, int16_t size, GColor color);
@@ -87,6 +104,11 @@ void ui_draw_heart(GContext *ctx, GPoint origin, int16_t size, GColor color);
 /** A filled chevron (triangle) pointing up or down, centered on c. */
 void ui_draw_chevron(GContext *ctx, GPoint c, int16_t half_w, bool up,
                      GColor color);
+
+#if UI_FRILLS
+/** An on/off switch filling box, for a list row drawn in fg on bg. */
+void ui_draw_switch(GContext *ctx, GRect box, bool on, GColor fg, GColor bg);
+#endif
 
 // --- Formatting ----------------------------------------------------------
 
@@ -117,8 +139,21 @@ void ui_draw_picker(GContext *ctx, GRect bounds, const UiPicker *picker);
 Layer *ui_title_bar_create(Layer *root, const char *title);
 
 /** A dark MenuLayer under the title bar (or full screen), center-focused on
- *  round watches. The caller still sets the click config onto its window. */
+ *  round watches, for rows drawn with ui_menu_row (which size themselves
+ *  unless the callbacks give a height). The caller still sets the click
+ *  config onto its window. */
 MenuLayer *ui_menu_create(Layer *root, Layer *title_bar, MenuLayerCallbacks callbacks);
 
-/** Re-apply the dark palette and accent highlight (after an accent change). */
-void ui_menu_style(MenuLayer *menu);
+/**
+ * One list row: title over subtitle, the selected row an accent pill like the
+ * home screen's (aplite: the system's row). `right_w` keeps room at the right
+ * edge for a switch or swatch. Returns the row's text color; *bg (if given)
+ * gets what's behind it.
+ */
+GColor ui_menu_row(GContext *ctx, const Layer *cell_layer, const char *title,
+                   const char *subtitle, int16_t right_w, GColor *bg);
+
+#if UI_FRILLS
+/** Where a row's right-edge extra (switch, swatch) goes, w wide, h tall. */
+GRect ui_menu_row_extra(const Layer *cell_layer, int16_t w, int16_t h);
+#endif

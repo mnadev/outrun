@@ -44,11 +44,53 @@ static uint16_t menu_get_num_rows(MenuLayer *menu, uint16_t section_index, void 
   return ARRAY_LENGTH(ROWS);
 }
 
+#if UI_FRILLS
+#define SWITCH_W (UI_LARGE ? 32 : 24)
+#define SWITCH_H (UI_LARGE ? 18 : 14)
+#define MARK_R (UI_LARGE ? 10 : 8)
+
+// Some rows show their value at the right edge, where a picture says it
+// better than words: a switch for the alerts, the stalker itself, the
+// accent's swatch. Width of that picture, 0 for none.
+static int16_t extra_width(SettingItem item) {
+  switch (item) {
+  case SETTING_PACE_ALERTS:
+  case SETTING_HR_ALERTS:
+    return SWITCH_W;
+  case SETTING_THEME:
+  case SETTING_ACCENT:
+    return 2 * MARK_R + 1;
+  default:
+    return 0;
+  }
+}
+
+static void draw_extra(GContext *ctx, const Layer *cell_layer, SettingItem item, bool on,
+                       GColor fg, GColor bg) {
+  if (item == SETTING_PACE_ALERTS || item == SETTING_HR_ALERTS) {
+    ui_draw_switch(ctx, ui_menu_row_extra(cell_layer, SWITCH_W, SWITCH_H), on, fg, bg);
+    return;
+  }
+  GRect box = ui_menu_row_extra(cell_layer, 2 * MARK_R + 1, 2 * MARK_R + 1);
+  GPoint c = GPoint(box.origin.x + MARK_R, box.origin.y + MARK_R);
+  if (item == SETTING_THEME) {
+    ui_draw_stalker(ctx, c, MARK_R, GColorBlack, ui_stalker());
+  } else {
+    // A swatch of the color itself, ringed so it shows on its own highlight.
+    graphics_context_set_fill_color(ctx, accent_get_color());
+    graphics_fill_circle(ctx, c, MARK_R - 2);
+    graphics_context_set_stroke_color(ctx, fg);
+    graphics_draw_circle(ctx, c, MARK_R - 1);
+  }
+}
+#endif
+
 static void menu_draw_row(GContext *ctx, const Layer *cell_layer, MenuIndex *cell_index,
                           void *data) {
   const AppSettings *settings = settings_get();
   char subtitle[24];
   const char *title = "";
+  bool on = false; // an alert's switch
 
   SettingItem item = (SettingItem)ROWS[cell_index->row];
   switch (item) {
@@ -75,11 +117,13 @@ static void menu_draw_row(GContext *ctx, const Layer *cell_layer, MenuIndex *cel
     break;
   case SETTING_PACE_ALERTS:
     title = "Pace Alerts";
-    snprintf(subtitle, sizeof(subtitle), "%s", settings->pace_alerts_enabled ? "On" : "Off");
+    on = settings->pace_alerts_enabled;
+    snprintf(subtitle, sizeof(subtitle), "%s", on ? "When off pace" : "Off");
     break;
   case SETTING_HR_ALERTS:
     title = "HR Alerts";
-    snprintf(subtitle, sizeof(subtitle), "%s", settings->hr_alerts_enabled ? "On" : "Off");
+    on = settings->hr_alerts_enabled;
+    snprintf(subtitle, sizeof(subtitle), "%s", on ? "When out of zone" : "Off");
     break;
   case SETTING_ACCENT:
     title = "Accent";
@@ -91,18 +135,18 @@ static void menu_draw_row(GContext *ctx, const Layer *cell_layer, MenuIndex *cel
     break;
   }
 
-  menu_cell_basic_draw(ctx, cell_layer, title, subtitle, NULL);
-
-#if defined(PBL_COLOR)
-  if (item == SETTING_ACCENT) {
-    // A swatch of the color itself, ringed so it shows on its own highlight.
-    GRect b = layer_get_bounds(cell_layer);
-    GPoint c = GPoint(b.size.w - PBL_IF_ROUND_ELSE(28, 16), b.size.h / 2);
-    graphics_context_set_fill_color(ctx, accent_get_color());
-    graphics_fill_circle(ctx, c, 6);
-    graphics_context_set_stroke_color(ctx, GColorWhite);
-    graphics_draw_circle(ctx, c, 7);
+#if UI_FRILLS
+  int16_t extra_w = extra_width(item);
+  GColor bg;
+  GColor fg = ui_menu_row(ctx, cell_layer, title, subtitle, extra_w ? extra_w + 6 : 0, &bg);
+  // Round lists only have room for it on the focused row.
+  if (extra_w && (!UI_ROUND || menu_cell_layer_is_highlighted(cell_layer))) {
+    draw_extra(ctx, cell_layer, item, on, fg, bg);
   }
+#else
+  // Words only: the subtitle already says on or off.
+  (void)on;
+  ui_menu_row(ctx, cell_layer, title, subtitle, 0, NULL);
 #endif
 }
 
@@ -112,7 +156,6 @@ static void menu_select_click(MenuLayer *menu, MenuIndex *cell_index, void *data
   switch ((SettingItem)ROWS[cell_index->row]) {
   case SETTING_THEME:
     themes_set_current((StalkerTheme)((themes_get_current() + 1) % THEME_COUNT));
-    ui_menu_style(s_menu); // the accent may follow the theme
     break;
   case SETTING_UNITS:
     settings_set_units(settings->units == UNITS_KM ? UNITS_MI : UNITS_KM);
@@ -133,12 +176,13 @@ static void menu_select_click(MenuLayer *menu, MenuIndex *cell_index, void *data
     break;
   case SETTING_ACCENT:
     settings_set_accent((AccentColor)((settings->accent + 1) % ACCENT_COUNT));
-    ui_menu_style(s_menu); // live preview on the highlight
     break;
   default:
     break;
   }
 
+  // Redrawn rows also pick up a new accent (the theme's, or the one just
+  // chosen) on their highlight: a live preview.
   menu_layer_reload_data(s_menu);
 }
 

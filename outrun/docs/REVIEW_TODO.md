@@ -2,6 +2,26 @@
 
 Remaining findings from the adversarial review, prioritized.
 
+## Logo and look (2026-12-02)
+
+New logo, launcher icon and app-store art (`brand/`), and every screen
+restyled around it. Checked in the emulator on aplite, basalt, chalk,
+diorite and emery (aplite's emulator booted this time).
+
+- **aplite's real heap floor.** A throwaway probe logging `heap_bytes_free()`
+  twice a second, run through every screen, found aplite's lowest point is a
+  list scrolling in Plans or Settings: 740 bytes free before this round
+  (1.9KB at home, 1.7KB during a run). The first version of the new look
+  added ~640 bytes of code there and the Plans list crashed the app on its
+  first scroll. With the drawn list rows, row icons, pace stepper and blinking
+  eyes compiled out on aplite (`UI_FRILLS`), the same route, scrolling both
+  lists back and forth, now bottoms out at 512 bytes free with no fault (home
+  1.2KB with the wordmark loaded, a run 1.5KB). Anything new on aplite comes
+  straight off that 512.
+- Launcher icon checked in the basalt and diorite launchers. aplite's
+  emulator has no launcher to look at (its SDK watchface opens the app), so
+  aplite's 1-bit icon is unverified there; it's the same file diorite shows.
+
 ## Pace and distance accuracy (2026-11-02)
 
 Measured on simulated runs through the real code (1 fix/s, ~3 m GPS noise):
@@ -75,10 +95,12 @@ pickers, ghost race). It found and fixed:
 
 Still unverified: aplite. Its emulator doesn't boot on this machine, so its
 runtime heap is estimated from diorite (about 4KB free at build time).
+(Since measured in its emulator: see "Logo and look" above.)
 
 Emulator tip: other sessions may run the same Pebble emulators. Running with
 a private `HOME` (and `TMPDIR`) gives this session its own emulator storage
-and registry, so instances can't overwrite each other's flash.
+and registry, so instances can't overwrite each other's flash. With `--vnc`
+every emulator takes VNC display :1, so run one platform at a time.
 
 ## Fixed in the previous review round
 

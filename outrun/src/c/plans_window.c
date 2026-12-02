@@ -43,12 +43,12 @@ static void menu_draw_row(GContext *ctx, const Layer *cell_layer, MenuIndex *cel
                           void *data) {
   const RunPlan *plan = plan_store_get(cell_index->row);
   if (!plan) {
-    menu_cell_basic_draw(ctx, cell_layer, "No plans yet", "Open the phone app", NULL);
+    ui_menu_row(ctx, cell_layer, "No plans yet", "Open the phone app", 0, NULL);
     return;
   }
   char subtitle[32];
   describe(plan, subtitle, sizeof(subtitle));
-  menu_cell_basic_draw(ctx, cell_layer, plan->name, subtitle, NULL);
+  ui_menu_row(ctx, cell_layer, plan->name, subtitle, 0, NULL);
 }
 
 static void menu_select_click(MenuLayer *menu, MenuIndex *cell_index, void *data) {

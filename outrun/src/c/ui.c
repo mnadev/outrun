@@ -51,6 +51,16 @@ GColor ui_text_on(GColor background) {
 #endif
 }
 
+GColor ui_shade(GColor color) {
+#if defined(PBL_COLOR)
+  // Two thirds of each 2-bit channel: red to dark red, cyan to teal.
+  color.r = color.r * 2 / 3;
+  color.g = color.g * 2 / 3;
+  color.b = color.b * 2 / 3;
+#endif
+  return color;
+}
+
 void ui_text(GContext *ctx, const char *text, const char *font_key, GRect box,
              GTextAlignment align, GColor color) {
   if (!text || !text[0]) {
@@ -81,6 +91,15 @@ void ui_band(GContext *ctx, GRect box, GColor background, const char *text,
           GTextAlignmentCenter, ui_text_on(background));
 }
 
+void ui_draw_slit_eyes(GContext *ctx, int16_t left_x, int16_t right_x, int16_t y,
+                       int16_t w, int16_t rows, GColor color) {
+  graphics_context_set_stroke_color(ctx, color);
+  for (int16_t i = 0; i < rows; i++) {
+    graphics_draw_line(ctx, GPoint(left_x + i, y + i), GPoint(left_x + i + w - 1, y + i));
+    graphics_draw_line(ctx, GPoint(right_x - i, y + i), GPoint(right_x - i + w - 1, y + i));
+  }
+}
+
 void ui_draw_stalker(GContext *ctx, GPoint c, int16_t radius, GColor body,
                      GColor eyes) {
   graphics_context_set_fill_color(ctx, body);
@@ -89,21 +108,12 @@ void ui_draw_stalker(GContext *ctx, GPoint c, int16_t radius, GColor body,
   graphics_context_set_stroke_color(ctx, ui_faint());
   graphics_draw_circle(ctx, c, radius);
 
-  // Two slit eyes, mirrored about the center, a touch above it.
-  int16_t ew = radius / 2 - 1 > 2 ? radius / 2 - 1 : 2;
-  int16_t eh = radius / 3 > 2 ? radius / 3 : 2;
-  int16_t gap = radius / 6 > 1 ? radius / 6 : 1;
-  int16_t ey = c.y - eh / 2 - radius / 6;
-  graphics_context_set_fill_color(ctx, eyes);
-  graphics_fill_rect(ctx, GRect(c.x - gap - ew, ey, ew, eh), 0, GCornerNone);
-  graphics_fill_rect(ctx, GRect(c.x + gap + 1, ey, ew, eh), 0, GCornerNone);
-}
-
-void ui_draw_eyes(GContext *ctx, GPoint c, int16_t eye_r, int16_t spacing,
-                  GColor color) {
-  graphics_context_set_fill_color(ctx, color);
-  graphics_fill_circle(ctx, GPoint(c.x - spacing / 2, c.y), eye_r);
-  graphics_fill_circle(ctx, GPoint(c.x + spacing / 2, c.y), eye_r);
+  // The logo's eyes, mirrored about the center, a touch above it.
+  int16_t w = radius / 2 - 1 > 2 ? radius / 2 - 1 : 2;
+  int16_t rows = radius >= 12 ? 3 : 2;
+  int16_t half_gap = radius / 4 + rows - 1;
+  ui_draw_slit_eyes(ctx, c.x - half_gap - w + 1, c.x + half_gap,
+                    c.y - radius / 3 - (rows - 1) / 2, w, rows, eyes);
 }
 
 void ui_draw_heart(GContext *ctx, GPoint origin, int16_t size, GColor color) {
@@ -132,6 +142,29 @@ void ui_draw_chevron(GContext *ctx, GPoint c, int16_t half_w, bool up,
     graphics_draw_line(ctx, GPoint(c.x - i, y), GPoint(c.x + i, y));
   }
 }
+
+#if UI_FRILLS
+void ui_draw_switch(GContext *ctx, GRect box, bool on, GColor fg, GColor bg) {
+  // On a plain row an "on" switch lights up in the accent; on the selected
+  // row (already the accent) it takes the row's text color. The knob is a
+  // hole in the track.
+  bool plain = gcolor_equal(bg, GColorBlack);
+  int16_t r = box.size.h / 2;
+  GPoint knob = GPoint(on ? box.origin.x + box.size.w - r - 1 : box.origin.x + r,
+                       box.origin.y + r);
+  if (on) {
+    graphics_context_set_fill_color(ctx, plain ? ui_accent() : fg);
+    graphics_fill_rect(ctx, box, r, GCornersAll);
+    graphics_context_set_fill_color(ctx, bg);
+  } else {
+    GColor off = plain ? ui_dim() : fg;
+    graphics_context_set_stroke_color(ctx, off);
+    graphics_draw_round_rect(ctx, box, r);
+    graphics_context_set_fill_color(ctx, off);
+  }
+  graphics_fill_circle(ctx, knob, r - 3);
+}
+#endif
 
 void ui_format_elapsed(char *buffer, size_t size, uint32_t seconds) {
   uint32_t hours = seconds / 3600;
@@ -243,14 +276,77 @@ Layer *ui_title_bar_create(Layer *root, const char *title) {
 #endif
 }
 
-void ui_menu_style(MenuLayer *menu) {
-  if (!menu) {
-    return;
-  }
-  GColor hi = ui_accent();
-  menu_layer_set_normal_colors(menu, GColorBlack, GColorWhite);
-  menu_layer_set_highlight_colors(menu, hi, ui_text_on(hi));
+#if !UI_FRILLS
+// Aplite's rows are the system's, on the layer's own highlight: they cost no
+// code, and aplite's lists were already its tightest moment for heap.
+GColor ui_menu_row(GContext *ctx, const Layer *cell_layer, const char *title,
+                   const char *subtitle, int16_t right_w, GColor *bg) {
+  (void)right_w;
+  (void)bg;
+  menu_cell_basic_draw(ctx, cell_layer, title, subtitle, NULL);
+  return GColorWhite;
 }
+#else
+// Round lists show the focused row large, with its subtitle, and the rest as
+// short title-only rows, like the system menus.
+static int16_t menu_row_height(MenuLayer *menu, MenuIndex *index, void *context) {
+  (void)context;
+  if (UI_ROUND) {
+    return menu_layer_is_index_selected(menu, index) ? 56 : 34;
+  }
+  return UI_LARGE ? 52 : 40;
+}
+
+// Inset of the selected row's pill from the screen edges.
+static int16_t row_inset(void) { return UI_ROUND ? 14 : 3; }
+
+GColor ui_menu_row(GContext *ctx, const Layer *cell_layer, const char *title,
+                   const char *subtitle, int16_t right_w, GColor *bg) {
+  GRect b = layer_get_bounds(cell_layer);
+  bool selected = menu_cell_layer_is_highlighted(cell_layer);
+  const bool large = UI_LARGE;
+  int16_t inset = row_inset();
+
+  GColor back = GColorBlack;
+  GColor fg = GColorWhite;
+  GColor sub_color = ui_dim();
+  if (selected) {
+    back = ui_accent();
+    fg = ui_text_on(back);
+    sub_color = fg;
+    graphics_context_set_fill_color(ctx, back);
+    graphics_fill_rect(ctx, GRect(inset, 1, b.size.w - 2 * inset, b.size.h - 2),
+                       large ? 8 : 6, GCornersAll);
+  }
+  if (bg) {
+    *bg = back;
+  }
+
+  const char *title_font = large ? FONT_KEY_GOTHIC_24_BOLD : FONT_KEY_GOTHIC_18_BOLD;
+  const char *sub_font = large ? FONT_KEY_GOTHIC_18 : FONT_KEY_GOTHIC_14;
+  int16_t title_h = large ? 28 : 22;
+  int16_t sub_h = large ? 22 : 17;
+  bool with_sub = subtitle && subtitle[0] && (!UI_ROUND || selected);
+  // System fonts sit a few pixels below the top of their box.
+  int16_t text_h = with_sub ? title_h + sub_h - 4 : title_h;
+  int16_t top = (b.size.h - text_h) / 2 - (large ? 4 : 3);
+  // Centered text keeps clear of the extra by giving up as much on the left.
+  int16_t pad = UI_ROUND ? 6 + right_w : 8;
+  int16_t x = inset + pad;
+  int16_t w = b.size.w - 2 * (inset + pad) - (UI_ROUND ? 0 : right_w);
+  GTextAlignment align = UI_ROUND ? GTextAlignmentCenter : GTextAlignmentLeft;
+  ui_text(ctx, title, title_font, GRect(x, top, w, title_h), align, fg);
+  if (with_sub) {
+    ui_text(ctx, subtitle, sub_font, GRect(x, top + title_h - 4, w, sub_h), align, sub_color);
+  }
+  return fg;
+}
+
+GRect ui_menu_row_extra(const Layer *cell_layer, int16_t w, int16_t h) {
+  GRect b = layer_get_bounds(cell_layer);
+  return GRect(b.size.w - row_inset() - (UI_ROUND ? 12 : 8) - w, (b.size.h - h) / 2, w, h);
+}
+#endif
 
 MenuLayer *ui_menu_create(Layer *root, Layer *title_bar, MenuLayerCallbacks callbacks) {
   GRect b = layer_get_bounds(root);
@@ -258,12 +354,22 @@ MenuLayer *ui_menu_create(Layer *root, Layer *title_bar, MenuLayerCallbacks call
     int16_t h = layer_get_frame(title_bar).size.h;
     b = GRect(0, h, b.size.w, b.size.h - h);
   }
+#if UI_FRILLS
+  if (!callbacks.get_cell_height) {
+    callbacks.get_cell_height = menu_row_height;
+  }
+#endif
   MenuLayer *menu = menu_layer_create(b);
   menu_layer_set_callbacks(menu, NULL, callbacks);
 #if defined(PBL_ROUND)
   menu_layer_set_center_focused(menu, true);
 #endif
-  ui_menu_style(menu);
+  // Rows draw their own highlight (ui_menu_row), in whatever the accent is
+  // when they draw, so the layer's own stays dark. Aplite's system rows use
+  // the layer's: white, as everything is there.
+  menu_layer_set_normal_colors(menu, GColorBlack, GColorWhite);
+  menu_layer_set_highlight_colors(menu, UI_FRILLS ? GColorBlack : GColorWhite,
+                                  UI_FRILLS ? GColorWhite : GColorBlack);
   layer_add_child(root, menu_layer_get_layer(menu));
   return menu;
 }
