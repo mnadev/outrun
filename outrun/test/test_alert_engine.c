@@ -111,6 +111,25 @@ void test_hr_unavailable_skips_hr_alerts(void) {
   TEST_ASSERT_EQUAL(ALERT_PACE_TOO_SLOW, alert_engine_check(&input));
 }
 
+void test_sustained_alert_repeats_without_gaps(void) {
+  AlertInput input = make_input(320, 130);
+  int fire_ticks[600];
+  int fire_count = 0;
+
+  for (int i = 0; i < 600; i++) {
+    if (alert_engine_tick(&s_state, &input) != ALERT_NONE) {
+      fire_ticks[fire_count++] = i;
+    }
+  }
+
+  TEST_ASSERT_TRUE(fire_count > 1);
+  // First fire on the debounce point (5th tick), then every repeat window.
+  TEST_ASSERT_EQUAL(ALERT_DEBOUNCE_SEC - 1, fire_ticks[0]);
+  for (int i = 1; i < fire_count; i++) {
+    TEST_ASSERT_EQUAL(ALERT_REPEAT_SEC, fire_ticks[i] - fire_ticks[i - 1]);
+  }
+}
+
 int main(void) {
   UNITY_BEGIN();
   RUN_TEST(test_check_pace_too_slow);
@@ -122,5 +141,6 @@ int main(void) {
   RUN_TEST(test_type_switch_restarts_debounce);
   RUN_TEST(test_boundary_pace_is_in_band);
   RUN_TEST(test_hr_unavailable_skips_hr_alerts);
+  RUN_TEST(test_sustained_alert_repeats_without_gaps);
   return UNITY_END();
 }

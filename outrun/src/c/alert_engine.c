@@ -51,7 +51,11 @@ AlertType alert_engine_tick(AlertState *state, const AlertInput *input) {
     return ALERT_NONE;
   }
 
-  state->out_of_band_seconds++;
+  // Saturate at the debounce point: uint8_t wraps at 255, which used to
+  // re-silence a still-active alert for another ALERT_DEBOUNCE_SEC.
+  if (state->out_of_band_seconds < ALERT_DEBOUNCE_SEC) {
+    state->out_of_band_seconds++;
+  }
 
   if (state->out_of_band_seconds < ALERT_DEBOUNCE_SEC) {
     return ALERT_NONE;

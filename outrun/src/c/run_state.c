@@ -10,8 +10,7 @@
 
 static RunState s_state = RUN_IDLE;
 static RunStats s_stats;
-static uint32_t s_start_time;
-static uint32_t s_paused_elapsed;
+static uint32_t s_last_now;
 
 void run_state_init(void) {
   s_state = RUN_IDLE;
@@ -20,10 +19,21 @@ void run_state_init(void) {
   s_stats.avg_pace_sec_per_km = 0;
   s_stats.avg_hr_bpm = 0;
   s_stats.escaped = false;
+  s_last_now = 0;
 }
 
 void run_state_deinit(void) {
   // Nothing to clean up
+}
+
+// Add the time since the last tick to elapsed. Wall-clock jumps (manual
+// change, DST, phone sync) must not jump elapsed, so a step is clamped to
+// what a 1 Hz tick can plausibly see.
+static void fold_elapsed(void) {
+  uint32_t now = watch_now_seconds();
+  int32_t delta = (int32_t)(now - s_last_now);
+  s_stats.elapsed_seconds += (delta < 0 || delta > 60) ? 1 : (uint32_t)delta;
+  s_last_now = now;
 }
 
 bool run_state_start(void) {
@@ -34,8 +44,7 @@ bool run_state_start(void) {
     s_stats.avg_pace_sec_per_km = 0;
     s_stats.avg_hr_bpm = 0;
     s_stats.escaped = false;
-    s_start_time = watch_now_seconds();
-    s_paused_elapsed = 0;
+    s_last_now = watch_now_seconds();
     return true;
   }
   return false;
@@ -43,7 +52,7 @@ bool run_state_start(void) {
 
 bool run_state_pause(void) {
   if (s_state == RUN_ACTIVE) {
-    s_paused_elapsed = watch_now_seconds() - s_start_time;
+    fold_elapsed(); // keep the slice since the last tick
     s_state = RUN_PAUSED;
     return true;
   }
@@ -52,7 +61,8 @@ bool run_state_pause(void) {
 
 bool run_state_resume(void) {
   if (s_state == RUN_PAUSED) {
-    s_start_time = watch_now_seconds() - s_paused_elapsed;
+    // Re-baseline without adding: paused time must not count.
+    s_last_now = watch_now_seconds();
     s_state = RUN_ACTIVE;
     return true;
   }
@@ -61,6 +71,9 @@ bool run_state_resume(void) {
 
 bool run_state_stop(void) {
   if (s_state == RUN_ACTIVE || s_state == RUN_PAUSED) {
+    if (s_state == RUN_ACTIVE) {
+      fold_elapsed(); // like pause: keep the slice since the last tick
+    }
     s_state = RUN_COMPLETE;
     return true;
   }
@@ -74,6 +87,7 @@ void run_state_reset(void) {
   s_stats.avg_pace_sec_per_km = 0;
   s_stats.avg_hr_bpm = 0;
   s_stats.escaped = false;
+  s_last_now = 0;
 }
 
 RunState run_state_get(void) { return s_state; }
@@ -82,7 +96,7 @@ const RunStats *run_state_get_stats(void) { return &s_stats; }
 
 void run_state_tick(void) {
   if (s_state == RUN_ACTIVE) {
-    s_stats.elapsed_seconds = watch_now_seconds() - s_start_time;
+    fold_elapsed();
 
     if (s_stats.distance_meters > 0) {
       s_stats.avg_pace_sec_per_km =
