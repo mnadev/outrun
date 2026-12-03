@@ -70,9 +70,16 @@ function sendPaceUpdate(currentPace, moving) {
     // chosen pace with the phone's default on the first GPS update.
     // IS_RUNNING is intentionally not sent: the watch drives the run lifecycle
     // and never reads it. (Key kept reserved in package.json for alignment.)
+    // NaN must never reach the watch (it serializes as null and drops the
+    // key): only finite values are sent, rounded to integers.
     var message = {};
-    message[Keys.CURRENT_PACE] = currentPace;
-    message[Keys.CURRENT_DISTANCE] = paceCalculator.getTotalDistance();
+    if (typeof currentPace === 'number' && isFinite(currentPace)) {
+        message[Keys.CURRENT_PACE] = Math.round(currentPace);
+    }
+    var distance = paceCalculator.getTotalDistance();
+    if (typeof distance === 'number' && isFinite(distance)) {
+        message[Keys.CURRENT_DISTANCE] = Math.round(distance);
+    }
     message[Keys.MOVING] = moving ? 1 : 0;
 
     Pebble.sendAppMessage(message,
@@ -97,11 +104,15 @@ function sendMoving(moving) {
 }
 
 /**
- * Send connected status to watch
+ * Send a heart rate to the watch (only the emulator's simulator does today).
  */
 function sendHeartRate(bpm) {
+    // NaN must never reach the watch: skip an invalid reading entirely.
+    if (typeof bpm !== 'number' || !isFinite(bpm)) {
+        return;
+    }
     var message = {};
-    message[Keys.HEART_RATE] = bpm;
+    message[Keys.HEART_RATE] = Math.round(bpm);
 
     Pebble.sendAppMessage(message,
         function () {
@@ -273,25 +284,18 @@ function reportFix(location) {
 function handlePosition(position) {
     if (!isTracking) return;
 
-    var lat = position.coords.latitude;
-    var lng = position.coords.longitude;
+    // The phone app's geolocation sends no timestamp, so the fix time falls
+    // back to now inside fixFromPosition.
+    var fix = GpsReport.fixFromPosition(position, Date.now());
 
-    reportFix({
-        lat: lat,
-        lng: lng,
-        accuracy: position.coords.accuracy,
-        // The GPS chip's own speed (m/s), when the phone provides it: far
-        // steadier than speed worked out from positions.
-        speed: position.coords.speed,
-        timestamp: position.timestamp
-    });
+    reportFix(fix);
 
     // Segment detection (only if Strava is connected)
     if (StravaAuth.isAuthenticated()) {
-        checkSegments(lat, lng);
+        checkSegments(fix.lat, fix.lng);
     }
 
-    updateGhostRace(lat, lng);
+    updateGhostRace(fix.lat, fix.lng);
 }
 
 /**
@@ -368,15 +372,20 @@ function startDebugSimulator() {
         debugPaceOffset = ((debugPaceOffset + 21) % 40) - 20;
         debugHr = 125 + (debugPaceOffset * 2);
 
-        reportFix({
-            lat: debugLat,
-            lng: debugLng,
-            accuracy: 5,
-            speed: metersPerSecond,
-            timestamp: Date.now()
+        // Shaped exactly like the phone app's geolocation fix (coords only, no
+        // timestamp), so emulator runs exercise the real handlePosition path.
+        // The ghost race is updated once per fix inside handlePosition.
+        handlePosition({
+            coords: {
+                latitude: debugLat,
+                longitude: debugLng,
+                accuracy: 5,
+                altitude: 0,
+                heading: 0,
+                speed: metersPerSecond
+            }
         });
         sendHeartRate(debugHr);
-        updateGhostRace(debugLat, debugLng);
     }, 1000);
 }
 
@@ -425,7 +434,10 @@ function startTracking() {
     var options = {
         enableHighAccuracy: true,
         maximumAge: 0,
-        timeout: 5000
+        timeout: 5000,
+        // One fix a second: the pace math needs no more, and the shim's
+        // default (frequency 500 ms) would deliver fixes twice as often.
+        frequency: 1000
     };
 
     watchId = navigator.geolocation.watchPosition(

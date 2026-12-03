@@ -31,6 +31,33 @@ function reportForFix(calculator, location, moveThresholdMps, onAccepted) {
   };
 }
 
+/**
+ * Build a calculator fix from a geolocation Position.
+ * The Pebble phone app's geolocation shim sends NO timestamp (its success
+ * callbacks carry only coords), so the fix time falls back to nowMs unless
+ * the position carries a finite timestamp of its own. Speed is kept only when
+ * it is a real measurement (finite and >= 0): iOS reports -1 and Android
+ * null when the fix has none. Accuracy and lat/lng are copied as given;
+ * validation happens in the calculator.
+ * @param {Object} position geolocation Position ({coords, timestamp?})
+ * @param {number} nowMs fallback timestamp (Date.now() at the fix)
+ * @returns {Object} {lat, lng, accuracy, speed, timestamp} (speed null: unknown)
+ */
+function fixFromPosition(position, nowMs) {
+  var coords = (position && position.coords) || {};
+  var ts = position ? position.timestamp : undefined;
+  var rawSpeed = coords.speed;
+  return {
+    lat: coords.latitude,
+    lng: coords.longitude,
+    accuracy: coords.accuracy,
+    speed: (typeof rawSpeed === 'number' && isFinite(rawSpeed) && rawSpeed >= 0)
+      ? rawSpeed : null,
+    timestamp: (typeof ts === 'number' && isFinite(ts)) ? ts : nowMs
+  };
+}
+
 module.exports = {
-  reportForFix: reportForFix
+  reportForFix: reportForFix,
+  fixFromPosition: fixFromPosition
 };

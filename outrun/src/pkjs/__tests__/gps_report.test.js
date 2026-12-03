@@ -80,3 +80,58 @@ describe('GpsReport.reportForFix', () => {
     expect(GpsReport.reportForFix(calc, fix(36, 12, 500), THRESHOLD)).toBeNull();
   });
 });
+
+describe('GpsReport.fixFromPosition', () => {
+  // Shaped like the Pebble phone app's geolocation fix: coords only, with an
+  // optional timestamp and speed override.
+  function position(lat, lng, timestamp, speed) {
+    const pos = {
+      coords: {
+        latitude: lat === undefined ? LAT : lat,
+        longitude: lng === undefined ? LNG : lng,
+        accuracy: 5,
+        altitude: 0,
+        heading: 0,
+        // NB: assigned verbatim, so passing undefined really tests undefined.
+        speed: arguments.length >= 4 ? speed : 3.0
+      }
+    };
+    if (timestamp !== undefined) {
+      pos.timestamp = timestamp;
+    }
+    return pos;
+  }
+
+  it('uses nowMs when the position has no timestamp', () => {
+    const fix = GpsReport.fixFromPosition(position(LAT, LNG), 1234567);
+    expect(fix.timestamp).toBe(1234567);
+    expect(fix.lat).toBe(LAT);
+    expect(fix.lng).toBe(LNG);
+    expect(fix.accuracy).toBe(5);
+  });
+
+  it('uses nowMs when the timestamp is not finite', () => {
+    for (const bad of [NaN, undefined, null, Infinity]) {
+      const pos = position(LAT, LNG, bad);
+      expect(GpsReport.fixFromPosition(pos, 7654321).timestamp).toBe(7654321);
+    }
+  });
+
+  it('keeps a finite timestamp', () => {
+    const fix = GpsReport.fixFromPosition(position(LAT, LNG, 2000000), 9999999);
+    expect(fix.timestamp).toBe(2000000);
+  });
+
+  it('maps invalid speeds to null (no chip speed)', () => {
+    for (const bad of [-1, null, undefined, NaN]) {
+      expect(GpsReport.fixFromPosition(position(LAT, LNG, 1000, bad), 1000).speed)
+        .toBeNull();
+    }
+  });
+
+  it('keeps real speed readings, including 0', () => {
+    expect(GpsReport.fixFromPosition(position(LAT, LNG, 1000, 0), 1000).speed).toBe(0);
+    expect(GpsReport.fixFromPosition(position(LAT, LNG, 1000, 3.2), 1000).speed)
+      .toBeCloseTo(3.2);
+  });
+});

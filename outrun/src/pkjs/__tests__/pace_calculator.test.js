@@ -6,6 +6,7 @@
 
 // Mock module.exports for Node.js testing
 const PaceCalculator = require('../pace_calculator');
+const GpsReport = require('../gps_report');
 
 describe('PaceCalculator', () => {
   let calculator;
@@ -543,6 +544,138 @@ describe('PaceCalculator', () => {
         expect(pt.lat).not.toBeUndefined();
         expect(pt.lng).not.toBeUndefined();
       });
+    });
+  });
+
+  describe('invalid-fix validation', () => {
+    const M_PER_DEG = 6371000 * Math.PI / 180;
+
+    // A fix shaped like the phone really delivers it: built with
+    // fixFromPosition from a coords-only position (no timestamp of its own,
+    // like the Pebble app's shim), falling back to the fix time -- or with an
+    // explicit timestamp when given.
+    function phoneFix(metersNorth, seconds, timestamp, accuracy, speed) {
+      const pos = {
+        coords: {
+          latitude: 40.0 + metersNorth / M_PER_DEG,
+          longitude: -73.0,
+          accuracy: accuracy === undefined ? 5 : accuracy,
+          altitude: 0,
+          heading: 0,
+          speed: speed === undefined ? null : speed
+        }
+      };
+      if (timestamp !== undefined) {
+        pos.timestamp = timestamp;
+      }
+      // The real path: missing timestamps fall back to the fix time.
+      return GpsReport.fixFromPosition(pos, 1000000 + seconds * 1000);
+    }
+
+    test('fixes with explicit timestamps accrue distance; a NaN timestamp is rejected', () => {
+      for (let s = 0; s <= 10; s++) {
+        expect(calculator.addLocation(phoneFix(3 * s, s, 1000000 + s * 1000)))
+          .toBe(true);
+      }
+      // 3 m/s for 10 s: true 30 m.
+      expect(calculator.getTotalDistance()).toBeGreaterThan(20);
+      expect(calculator.getTotalDistance()).toBeLessThan(40);
+      expect(calculator.getElapsedTime()).toBe(10);
+      // A fix with no usable time is dropped and poisons nothing.
+      expect(calculator.addLocation({
+        lat: 40.001, lng: -73.0, accuracy: 5, timestamp: NaN
+      })).toBe(false);
+      expect(isFinite(calculator.getTotalDistance())).toBe(true);
+      expect(isFinite(calculator.getElapsedTime())).toBe(true);
+      expect(isFinite(calculator.getCurrentPace())).toBe(true);
+      expect(isFinite(calculator.getAveragePace())).toBe(true);
+    });
+
+    test('a burst of bad fixes leaves every getter finite', () => {
+      const bad = [
+        { lat: NaN, lng: -73.0, accuracy: 5, timestamp: 1000 },
+        { lat: 40.0, lng: NaN, accuracy: 5, timestamp: 2000 },
+        { lat: Infinity, lng: -73.0, accuracy: 5, timestamp: 3000 },
+        { lat: 40.0, lng: -Infinity, accuracy: 5, timestamp: 4000 },
+        { lat: 95, lng: -73.0, accuracy: 5, timestamp: 5000 },
+        { lat: -91, lng: -73.0, accuracy: 5, timestamp: 5000 },
+        { lat: 40.0, lng: 181, accuracy: 5, timestamp: 6000 },
+        { lat: 40.0, lng: -181, accuracy: 5, timestamp: 6000 },
+        { lat: 40.0, lng: -73.0, accuracy: 5, timestamp: NaN },
+        { lat: 40.0, lng: -73.0, accuracy: 5, timestamp: undefined },
+        { lat: 40.0, lng: -73.0, accuracy: -1, timestamp: 7000 },
+        { lat: 40.0, lng: -73.0, accuracy: -5, timestamp: 7000 },
+      ];
+      bad.forEach((f) => expect(calculator.addLocation(f)).toBe(false));
+      expect(calculator.getTotalDistance()).toBe(0);
+      expect(calculator.getElapsedTime()).toBe(0);
+      expect(calculator.getCurrentPace()).toBe(0);
+      expect(calculator.getAveragePace()).toBe(0);
+    });
+
+    test('NaN and out-of-range coordinates are rejected and the run continues', () => {
+      const t0 = 3000000;
+      expect(calculator.addLocation({ lat: 40.0, lng: -73.0, accuracy: 5,
+                                      timestamp: t0 })).toBe(true);
+      expect(calculator.addLocation({ lat: NaN, lng: -73.0, accuracy: 5,
+                                      timestamp: t0 + 1000 })).toBe(false);
+      expect(calculator.addLocation({ lat: 40.0, lng: NaN, accuracy: 5,
+                                      timestamp: t0 + 1000 })).toBe(false);
+      expect(calculator.addLocation({ lat: 91, lng: -73.0, accuracy: 5,
+                                      timestamp: t0 + 1000 })).toBe(false);
+      expect(calculator.addLocation({ lat: 40.0, lng: 181, accuracy: 5,
+                                      timestamp: t0 + 1000 })).toBe(false);
+      // Later good fixes at 3 m/s: distance and pace finite and sensible.
+      for (let s = 1; s <= 10; s++) {
+        calculator.addLocation({ lat: 40.0 + (3 * s) / M_PER_DEG, lng: -73.0,
+                                 accuracy: 5, timestamp: t0 + s * 1000 });
+      }
+      const dist = calculator.getTotalDistance();
+      expect(isFinite(dist)).toBe(true);
+      expect(dist).toBeGreaterThan(20);
+      expect(dist).toBeLessThan(40);
+      const pace = calculator.getCurrentPace();
+      expect(isFinite(pace)).toBe(true);
+      expect(pace).toBeGreaterThan(250);
+      expect(pace).toBeLessThan(420);
+      expect(isFinite(calculator.getElapsedTime())).toBe(true);
+      expect(isFinite(calculator.getAveragePace())).toBe(true);
+      expect(calculator.getAveragePace()).toBeGreaterThan(0);
+    });
+
+    test('accuracy -1 is rejected; accuracy 0/undefined is accepted as 25 m', () => {
+      expect(calculator.addLocation({ lat: 40.0, lng: -73.0, accuracy: -1,
+                                      timestamp: 1000 })).toBe(false);
+      expect(calculator.getTotalDistance()).toBe(0);
+
+      // A phone that never reports accuracy still tracks (trusted less).
+      calculator.reset();
+      const t0 = 4000000;
+      for (let s = 0; s <= 10; s++) {
+        calculator.addLocation({ lat: 40.0 + (3 * s) / M_PER_DEG, lng: -73.0,
+                                 accuracy: s === 0 ? undefined : 0,
+                                 timestamp: t0 + s * 1000 });
+      }
+      const dist = calculator.getTotalDistance();
+      expect(isFinite(dist)).toBe(true);
+      expect(dist).toBeGreaterThan(15);
+      expect(dist).toBeLessThan(45);
+      expect(isFinite(calculator.getCurrentPace())).toBe(true);
+    });
+
+    test('speed -1 behaves as no chip speed', () => {
+      // A 3 m/s run whose chip always reports -1 (iOS "invalid") measures
+      // like a run with no chip speed at all.
+      const t0 = 5000000;
+      for (let s = 0; s <= 60; s++) {
+        calculator.addLocation({ lat: 40.0 + (3 * s) / M_PER_DEG, lng: -73.0,
+                                 accuracy: 5, speed: -1,
+                                 timestamp: t0 + s * 1000 });
+      }
+      const dist = calculator.getTotalDistance();
+      expect(dist).toBeGreaterThan(170); // true 180 m
+      expect(dist).toBeLessThan(190);
+      expect(Math.abs(calculator.getCurrentPace() - 333)).toBeLessThan(25);
     });
   });
 });

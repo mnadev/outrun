@@ -44,6 +44,9 @@ function toRad(deg) {
 
 // GPS filtering thresholds.
 var MAX_ACCURACY_M = 30;   // drop fixes worse than this
+var DEFAULT_ACCURACY_M = 25; // no usable accuracy (missing/null/NaN/Infinity/0):
+                             // trust it less instead of rejecting it, or a phone
+                             // that never reports accuracy could never track
 var MAX_SPEED_MPS = 12.5;  // ~45 km/h; faster between two fixes is a GPS glitch
 var STILL_SPEED_MPS = 0.5; // slower than this is standing still
 var GAP_SEC = 5;           // fixes further apart than this: count the straight line
@@ -114,6 +117,44 @@ PaceCalculator.prototype.chipReading = function (speed) {
  * @returns {boolean} whether the fix was used (false: rejected as noise)
  */
 PaceCalculator.prototype.addLocation = function (location) {
+  if (!location) {
+    return false;
+  }
+
+  // Validate before anything else: a single non-finite fix must never reach
+  // the filter -- it would poison the smoothing (and every getter) for the
+  // rest of the run. Out-of-range coordinates are GPS garbage, and without a
+  // finite timestamp no speed or elapsed time can be derived.
+  if (typeof location.lat !== 'number' || !isFinite(location.lat) ||
+      Math.abs(location.lat) > 90 ||
+      typeof location.lng !== 'number' || !isFinite(location.lng) ||
+      Math.abs(location.lng) > 180 ||
+      typeof location.timestamp !== 'number' || !isFinite(location.timestamp)) {
+    return false;
+  }
+
+  // A negative accuracy is how iOS marks the coordinates themselves invalid
+  // (CLLocation.horizontalAccuracy < 0), not just a missing accuracy: reject.
+  if (typeof location.accuracy === 'number' && isFinite(location.accuracy) &&
+      location.accuracy < 0) {
+    console.log('Skipping GPS reading with invalid accuracy: ' + location.accuracy + 'm');
+    return false;
+  }
+
+  // No usable accuracy (missing, null, NaN, Infinity, 0): trust it less
+  // instead of rejecting it, or a phone that never reports accuracy could
+  // never track at all.
+  if (typeof location.accuracy !== 'number' || !isFinite(location.accuracy) ||
+      location.accuracy <= 0) {
+    location.accuracy = DEFAULT_ACCURACY_M;
+  }
+
+  // Not a real chip speed reading (missing, NaN, negative): no chip speed.
+  if (typeof location.speed !== 'number' || !isFinite(location.speed) ||
+      location.speed < 0) {
+    location.speed = null;
+  }
+
   // Skip inaccurate readings
   if (location.accuracy > MAX_ACCURACY_M) {
     console.log('Skipping inaccurate GPS reading: ' + location.accuracy + 'm');
@@ -336,6 +377,8 @@ PaceCalculator.prototype.getGpsTrack = function () {
 
 // Shared with the auto-pause decision, so "standing still" means one thing.
 PaceCalculator.STILL_SPEED_MPS = STILL_SPEED_MPS;
+// Accuracy assumed when a fix reports none usable (missing/null/NaN/0).
+PaceCalculator.DEFAULT_ACCURACY_M = DEFAULT_ACCURACY_M;
 
 module.exports = PaceCalculator;
 
