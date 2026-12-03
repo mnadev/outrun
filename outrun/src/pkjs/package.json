@@ -12,7 +12,8 @@
     ],
     "testPathIgnorePatterns": [
       "/node_modules/",
-      "setup.js"
+      "__tests__/setup.js",
+      "__tests__/support/"
     ],
     "testTimeout": 10000
   },

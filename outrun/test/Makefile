@@ -36,12 +36,13 @@ TEST_HR_STATS = test_hr_stats_runner
 TEST_SETTINGS = test_settings_runner
 TEST_AUTO_PAUSE = test_auto_pause_runner
 TEST_RUN_SESSION = test_run_session_runner
+TEST_SCENARIOS = test_scenarios_runner
 
 .PHONY: all test clean
 
 all: test
 
-test: $(TEST_PACE_ENGINE) $(TEST_RUN_STATE) $(TEST_FEATURES) $(TEST_ALERT_ENGINE) $(TEST_HR_FILTER) $(TEST_PLAN) $(TEST_HAPTIC_PATTERNS) $(TEST_FEEDBACK) $(TEST_HR_STATS) $(TEST_SETTINGS) $(TEST_AUTO_PAUSE) $(TEST_RUN_SESSION)
+test: $(TEST_PACE_ENGINE) $(TEST_RUN_STATE) $(TEST_FEATURES) $(TEST_ALERT_ENGINE) $(TEST_HR_FILTER) $(TEST_PLAN) $(TEST_HAPTIC_PATTERNS) $(TEST_FEEDBACK) $(TEST_HR_STATS) $(TEST_SETTINGS) $(TEST_AUTO_PAUSE) $(TEST_RUN_SESSION) $(TEST_SCENARIOS)
 	@echo "========================================="
 	@echo "Running Pace Engine Tests..."
 	@echo "========================================="
@@ -103,6 +104,11 @@ test: $(TEST_PACE_ENGINE) $(TEST_RUN_STATE) $(TEST_FEATURES) $(TEST_ALERT_ENGINE
 	@./$(TEST_RUN_SESSION)
 	@echo ""
 	@echo "========================================="
+	@echo "Running Scenario Tests..."
+	@echo "========================================="
+	@./$(TEST_SCENARIOS)
+	@echo ""
+	@echo "========================================="
 	@echo "All tests complete!"
 	@echo "========================================="
 
@@ -142,6 +148,9 @@ $(TEST_AUTO_PAUSE): test_auto_pause.c $(AUTO_PAUSE_SRC) $(UNITY_SRC)
 $(TEST_RUN_SESSION): test_run_session.c $(RUN_SESSION_SRC) $(AUTO_PAUSE_SRC) $(PACE_ENGINE_SRC) $(RUN_STATE_SRC) $(ALERT_ENGINE_SRC) $(PLAN_SRC) $(HR_STATS_SRC) $(SETTINGS_SRC) $(FEEDBACK_SRC) $(HAPTIC_PATTERNS_SRC) $(WATCH_SRC) $(MOCK_WATCH_SRC) $(PERSIST_STUB_SRC) $(COMM_STUB_SRC) $(UNITY_SRC)
 	$(CC) $(CFLAGS) -o $@ $^
 
+$(TEST_SCENARIOS): test_scenarios.c $(RUN_SESSION_SRC) $(AUTO_PAUSE_SRC) $(PACE_ENGINE_SRC) $(RUN_STATE_SRC) $(ALERT_ENGINE_SRC) $(PLAN_SRC) $(HR_STATS_SRC) $(SETTINGS_SRC) $(FEEDBACK_SRC) $(HAPTIC_PATTERNS_SRC) $(WATCH_SRC) $(MOCK_WATCH_SRC) $(PERSIST_STUB_SRC) $(COMM_STUB_SRC) $(UNITY_SRC)
+	$(CC) $(CFLAGS) -o $@ $^ -lm
+
 clean:
-	rm -f $(TEST_PACE_ENGINE) $(TEST_RUN_STATE) $(TEST_FEATURES) $(TEST_ALERT_ENGINE) $(TEST_HR_FILTER) $(TEST_PLAN) $(TEST_HAPTIC_PATTERNS) $(TEST_FEEDBACK) $(TEST_HR_STATS) $(TEST_SETTINGS) $(TEST_AUTO_PAUSE) $(TEST_RUN_SESSION)
+	rm -f $(TEST_PACE_ENGINE) $(TEST_RUN_STATE) $(TEST_FEATURES) $(TEST_ALERT_ENGINE) $(TEST_HR_FILTER) $(TEST_PLAN) $(TEST_HAPTIC_PATTERNS) $(TEST_FEEDBACK) $(TEST_HR_STATS) $(TEST_SETTINGS) $(TEST_AUTO_PAUSE) $(TEST_RUN_SESSION) $(TEST_SCENARIOS)
 	rm -rf *.dSYM
