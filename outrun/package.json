@@ -38,7 +38,9 @@
       "PLAN_SEG_COUNT",
       "PLAN_DATA",
       "PLAN_TOTAL",
-      "MOVING"
+      "MOVING",
+      "RUN_SUMMARY",
+      "GPS_STATE"
     ],
     "resources": {
       "media": [

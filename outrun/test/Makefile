@@ -18,10 +18,13 @@ FEEDBACK_SRC = ../src/c/feedback.c
 HR_STATS_SRC = ../src/c/hr_stats.c
 SETTINGS_SRC = ../src/c/settings.c
 AUTO_PAUSE_SRC = ../src/c/auto_pause.c
-RUN_SESSION_SRC = ../src/c/run_session.c
+RUN_SESSION_SRC = ../src/c/run_session.c ../src/c/run_summary.c
+RUN_SUMMARY_SRC = ../src/c/run_summary.c
 MOCK_WATCH_SRC = support/mock_watch.c
 PERSIST_STUB_SRC = support/persist_stub.c
 COMM_STUB_SRC = support/comm_stub.c
+# The real comm.c, on a fake of the SDK's AppMessage (support/pebble_fake.c).
+COMM_SRC = ../src/c/comm.c support/pebble_fake.c support/run_window_stub.c
 
 # Test executables
 TEST_PACE_ENGINE = test_pace_engine_runner
@@ -37,12 +40,14 @@ TEST_SETTINGS = test_settings_runner
 TEST_AUTO_PAUSE = test_auto_pause_runner
 TEST_RUN_SESSION = test_run_session_runner
 TEST_SCENARIOS = test_scenarios_runner
+TEST_RUN_SUMMARY = test_run_summary_runner
+TEST_COMM = test_comm_runner
 
 .PHONY: all test clean
 
 all: test
 
-test: $(TEST_PACE_ENGINE) $(TEST_RUN_STATE) $(TEST_FEATURES) $(TEST_ALERT_ENGINE) $(TEST_HR_FILTER) $(TEST_PLAN) $(TEST_HAPTIC_PATTERNS) $(TEST_FEEDBACK) $(TEST_HR_STATS) $(TEST_SETTINGS) $(TEST_AUTO_PAUSE) $(TEST_RUN_SESSION) $(TEST_SCENARIOS)
+test: $(TEST_PACE_ENGINE) $(TEST_RUN_STATE) $(TEST_FEATURES) $(TEST_ALERT_ENGINE) $(TEST_HR_FILTER) $(TEST_PLAN) $(TEST_HAPTIC_PATTERNS) $(TEST_FEEDBACK) $(TEST_HR_STATS) $(TEST_SETTINGS) $(TEST_AUTO_PAUSE) $(TEST_RUN_SESSION) $(TEST_SCENARIOS) $(TEST_RUN_SUMMARY) $(TEST_COMM)
 	@echo "========================================="
 	@echo "Running Pace Engine Tests..."
 	@echo "========================================="
@@ -109,6 +114,16 @@ test: $(TEST_PACE_ENGINE) $(TEST_RUN_STATE) $(TEST_FEATURES) $(TEST_ALERT_ENGINE
 	@./$(TEST_SCENARIOS)
 	@echo ""
 	@echo "========================================="
+	@echo "Running Run Summary Tests..."
+	@echo "========================================="
+	@./$(TEST_RUN_SUMMARY)
+	@echo ""
+	@echo "========================================="
+	@echo "Running Comm Tests..."
+	@echo "========================================="
+	@./$(TEST_COMM)
+	@echo ""
+	@echo "========================================="
 	@echo "All tests complete!"
 	@echo "========================================="
 
@@ -151,6 +166,12 @@ $(TEST_RUN_SESSION): test_run_session.c $(RUN_SESSION_SRC) $(AUTO_PAUSE_SRC) $(P
 $(TEST_SCENARIOS): test_scenarios.c $(RUN_SESSION_SRC) $(AUTO_PAUSE_SRC) $(PACE_ENGINE_SRC) $(RUN_STATE_SRC) $(ALERT_ENGINE_SRC) $(PLAN_SRC) $(HR_STATS_SRC) $(SETTINGS_SRC) $(FEEDBACK_SRC) $(HAPTIC_PATTERNS_SRC) $(WATCH_SRC) $(MOCK_WATCH_SRC) $(PERSIST_STUB_SRC) $(COMM_STUB_SRC) $(UNITY_SRC)
 	$(CC) $(CFLAGS) -o $@ $^ -lm
 
+$(TEST_RUN_SUMMARY): test_run_summary.c $(RUN_SUMMARY_SRC) $(UNITY_SRC)
+	$(CC) $(CFLAGS) -o $@ $^
+
+$(TEST_COMM): test_comm.c $(COMM_SRC) $(FEATURES_SRC) $(RUN_SESSION_SRC) $(AUTO_PAUSE_SRC) $(PACE_ENGINE_SRC) $(RUN_STATE_SRC) $(ALERT_ENGINE_SRC) $(PLAN_SRC) $(HR_STATS_SRC) $(SETTINGS_SRC) $(FEEDBACK_SRC) $(HAPTIC_PATTERNS_SRC) $(WATCH_SRC) $(MOCK_WATCH_SRC) $(PERSIST_STUB_SRC) $(UNITY_SRC)
+	$(CC) $(CFLAGS) -Wno-unused-parameter -o $@ $^ # SDK callback signatures
+
 clean:
-	rm -f $(TEST_PACE_ENGINE) $(TEST_RUN_STATE) $(TEST_FEATURES) $(TEST_ALERT_ENGINE) $(TEST_HR_FILTER) $(TEST_PLAN) $(TEST_HAPTIC_PATTERNS) $(TEST_FEEDBACK) $(TEST_HR_STATS) $(TEST_SETTINGS) $(TEST_AUTO_PAUSE) $(TEST_RUN_SESSION) $(TEST_SCENARIOS)
+	rm -f $(TEST_PACE_ENGINE) $(TEST_RUN_STATE) $(TEST_FEATURES) $(TEST_ALERT_ENGINE) $(TEST_HR_FILTER) $(TEST_PLAN) $(TEST_HAPTIC_PATTERNS) $(TEST_FEEDBACK) $(TEST_HR_STATS) $(TEST_SETTINGS) $(TEST_AUTO_PAUSE) $(TEST_RUN_SESSION) $(TEST_SCENARIOS) $(TEST_RUN_SUMMARY) $(TEST_COMM)
 	rm -rf *.dSYM

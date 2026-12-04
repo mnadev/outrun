@@ -9,6 +9,7 @@
 #include "hr_stats.h"
 #include "pace_engine.h"
 #include "run_state.h"
+#include "run_summary.h"
 #include "settings.h"
 #include "watch_interface.h"
 
@@ -18,6 +19,14 @@
 // took back a provisional credit of at most ~15 m): hold the run until the
 // phone catches up. A bigger drop is an app restart counting from 0 again.
 #define PHONE_CLAWBACK_M 20
+
+#if !defined(PBL_PLATFORM_APLITE)
+// The phone sends a GPS_STATE every 5 s when it has no report to send, so
+// this long without a word means its GPS isn't running at all.
+#define PHONE_GPS_SILENT_SEC 15
+static uint32_t s_phone_gps_sec;  // run time of the phone's last GPS word
+static uint8_t s_phone_gps_state; // its last GPS_STATE (0: a report)
+#endif
 
 static SessionType s_session_type;
 static uint8_t s_pending_plan_index;
@@ -83,6 +92,14 @@ static void build_alert_input(AlertInput *input, int32_t current_pace) {
   }
 }
 
+// The phone keeps the target for the run it saves and judges (0 for a plan
+// step without one, so a recovery jog isn't judged against the last pace).
+static void send_target_to_phone(void) {
+  comm_send_target_pace(run_session_has_pace_target()
+                            ? pace_engine_get_data()->target_pace_sec_per_km
+                            : 0);
+}
+
 // Shared by every way a run begins: clean alert, HR and auto-pause state.
 static void begin_run(void) {
   alert_engine_reset(&s_alert_state);
@@ -93,8 +110,11 @@ static void begin_run(void) {
   s_phone_peak = 0;
   watch_heart_rate_start();
   comm_send_command(CMD_START);
-  // The phone uses the target for the run it saves; keep it in step.
-  comm_send_target_pace(pace_engine_get_data()->target_pace_sec_per_km);
+  send_target_to_phone();
+#if !defined(PBL_PLATFORM_APLITE)
+  s_phone_gps_sec = 0;
+  s_phone_gps_state = 0;
+#endif
 }
 
 void run_session_init(void) {
@@ -168,7 +188,16 @@ bool run_session_start_planned(uint8_t plan_index) {
 
 void run_session_stop(void) {
   watch_heart_rate_stop();
-  comm_send_command(CMD_STOP);
+#if !defined(PBL_PLATFORM_APLITE)
+  // The phone saves what the wrist showed; snapshot it before the reset.
+  uint8_t summary[RUN_SUMMARY_LEN];
+  run_summary_pack(summary, run_state_get_stats(), pace_engine_get_data(),
+                   s_session_type == SESSION_PLANNED, s_plan_progress.completed,
+                   s_plan_progress.plan_index);
+  comm_send_stop(summary);
+#else
+  comm_send_stop(NULL);
+#endif
   s_session_type = SESSION_NONE;
   plan_progress_init(&s_plan_progress);
   alert_engine_reset(&s_alert_state);
@@ -250,8 +279,32 @@ void run_session_on_segment_change(void) {
   const PlanSegment *segment = plan_progress_current_segment(&s_plan_progress);
   apply_segment_targets(segment);
   alert_engine_reset(&s_alert_state);
-  if (segment && segment->target_type == SEG_TARGET_PACE) {
-    comm_send_target_pace(pace_engine_get_data()->target_pace_sec_per_km);
+  send_target_to_phone();
+}
+
+#if !defined(PBL_PLATFORM_APLITE)
+void run_session_note_phone_gps(uint8_t gps_state) {
+  s_phone_gps_sec = run_state_get_stats()->elapsed_seconds;
+  s_phone_gps_state = gps_state;
+}
+
+PhoneGps run_session_phone_gps(void) {
+  if (run_state_get_stats()->elapsed_seconds - s_phone_gps_sec >=
+      PHONE_GPS_SILENT_SEC) {
+    return PHONE_GPS_SILENT;
+  }
+  return s_phone_gps_state == GPS_STATE_OFF ? PHONE_GPS_OFF : PHONE_GPS_OK;
+}
+#endif
+
+void run_session_phone_ready(void) {
+  // A phone app that started mid-run (the OS killed it and it came back)
+  // isn't tracking: tell it the run goes on. Harmless if it already was; a
+  // manual pause stays a pause.
+  RunState state = run_state_get();
+  if (state == RUN_ACTIVE || (state == RUN_PAUSED && s_auto_pause.active)) {
+    comm_send_command(CMD_RESUME);
+    send_target_to_phone();
   }
 }
 
@@ -294,8 +347,11 @@ void run_session_tick(void) {
     }
 
     if (s_plan_progress.segment_index != before) {
-      s_segment_start_elapsed = now;
-      s_segment_start_distance = stats->distance_meters;
+      // Steps crossed this tick may leave some over (plan_progress_tick
+      // carries it): the new step started that much earlier.
+      s_segment_start_elapsed = now - s_plan_progress.segment_elapsed_sec;
+      s_segment_start_distance =
+          stats->distance_meters - s_plan_progress.segment_distance_m;
       run_session_on_segment_change();
     }
   }

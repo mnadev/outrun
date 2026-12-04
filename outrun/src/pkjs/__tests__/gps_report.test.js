@@ -37,6 +37,63 @@ describe('GpsReport.reportForFix', () => {
     }
   });
 
+  // A run at 3 m/s with the chip's speed, then a downtown stretch where the
+  // positions scatter beyond 30 m but the Doppler speed holds.
+  function chipFix(metersNorth, seconds, accuracy, speed) {
+    const f = fix(metersNorth, seconds, accuracy);
+    f.speed = speed;
+    return f;
+  }
+
+  it('keeps pace and movement live through scattered fixes with a chip speed', () => {
+    const track = [];
+    const onAccepted = (used) => track.push(used);
+    for (let s = 0; s <= 10; s++) {
+      GpsReport.reportForFix(calc, chipFix(3 * s, s, 5, 3.0), THRESHOLD, onAccepted);
+    }
+    const placed = track.length;
+    const distance = calc.getTotalDistance();
+    for (let s = 11; s <= 13; s++) {
+      const report = GpsReport.reportForFix(calc, chipFix(3 * s + 40, s, 50, 2.5),
+        THRESHOLD, onAccepted);
+      expect(report).not.toBeNull();
+      expect(report.moving).toBe(true);
+    }
+    expect(calc.getCurrentPace()).toBeGreaterThan(334); // slowed toward 400
+    expect(track.length).toBe(placed); // nothing scattered joins the track
+    expect(calc.getTotalDistance()).toBe(distance); // nor the distance yet
+    // The next placed fix counts the interval.
+    GpsReport.reportForFix(calc, chipFix(3 * 14, 14, 5, 2.5), THRESHOLD, onAccepted);
+    expect(calc.getTotalDistance()).toBeGreaterThan(distance + 9);
+  });
+
+  it('a long scattered stretch counts the straight line once fixes place again', () => {
+    for (let s = 0; s <= 10; s++) {
+      GpsReport.reportForFix(calc, chipFix(3 * s, s, 5, 3.0), THRESHOLD);
+    }
+    const before = calc.getTotalDistance();
+    for (let s = 11; s <= 30; s++) { // 20 s too scattered to place
+      expect(GpsReport.reportForFix(calc, chipFix(3 * s + 45, s, 60, 3.0), THRESHOLD))
+        .not.toBeNull();
+    }
+    expect(calc.getTotalDistance()).toBe(before);
+    GpsReport.reportForFix(calc, chipFix(3 * 31, 31, 5, 3.0), THRESHOLD);
+    // 21 s at 3 m/s down a straight road: 63 m, counted as the line.
+    expect(calc.getTotalDistance() - before).toBeGreaterThan(60);
+    expect(calc.getTotalDistance() - before).toBeLessThan(66);
+  });
+
+  it('still says nothing about a scattered fix without a chip speed', () => {
+    for (let s = 0; s <= 5; s++) {
+      GpsReport.reportForFix(calc, chipFix(3 * s, s, 5, 3.0), THRESHOLD);
+    }
+    expect(GpsReport.reportForFix(calc, fix(18, 6, 50), THRESHOLD)).toBeNull();
+  });
+
+  it('a scattered fix before any placed one says nothing', () => {
+    expect(GpsReport.reportForFix(calc, chipFix(0, 0, 50, 3.0), THRESHOLD)).toBeNull();
+  });
+
   it('says nothing on the first good fix (no velocity yet)', () => {
     expect(GpsReport.reportForFix(calc, fix(0, 0), THRESHOLD)).toBeNull();
   });

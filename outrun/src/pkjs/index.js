@@ -16,6 +16,8 @@ var StravaSegments = require('./strava_segments');
 var ServerClient = require('./server_client');
 var GhostRacing = require('./ghost_racing');
 var GpsReport = require('./gps_report');
+var RunRecord = require('./run_record');
+var PlanSync = require('./plan_sync').PlanSync;
 
 // State
 var isTracking = false;
@@ -45,7 +47,9 @@ var Keys = {
     PLAN_SEG_COUNT: 13,
     PLAN_DATA: 14,
     PLAN_TOTAL: 15,
-    MOVING: 16
+    MOVING: 16,
+    RUN_SUMMARY: 17,
+    GPS_STATE: 18
 };
 
 // Below this speed (m/s) the runner is treated as stopped, for auto-pause.
@@ -150,17 +154,23 @@ function sendPlan(planIndex, plan, totalPlans) {
     });
 }
 
+// Retries, skips a plan the watch keeps refusing, and runs one sync at a time.
+var planSync = new PlanSync(sendPlan, function () {
+    return PlanPresets.getPresetPlans();
+});
+
+/**
+ * Send the plans to the watch (on start, and whenever its plans menu finds
+ * them incomplete). Never rejects.
+ * @returns {Promise<number[]>} indexes of plans the watch never took
+ */
 function sendAllPlans() {
-    var plans = PlanPresets.getPresetPlans();
-    var chain = Promise.resolve();
-
-    plans.forEach(function (plan, index) {
-        chain = chain.then(function () {
-            return sendPlan(index, plan, plans.length);
-        });
+    return planSync.sync().then(function (failed) {
+        if (failed.length > 0) {
+            console.log('Plans not delivered: ' + failed.join(', '));
+        }
+        return failed;
     });
-
-    return chain;
 }
 
 function sendConnectedStatus() {
@@ -181,13 +191,27 @@ function sendConnectedStatus() {
  * Send segment alert to watch. rivalName is shown as-is in the watch's
  * context row, so keep it short: "vs Your PR", "ghost +12m".
  */
+// The watch ignores the segment name; a long Strava name would only crowd
+// aplite's small inbox.
+var SEGMENT_NAME_MAX = 31;
+// How long "ghost done" stays on the wrist before the rival banner clears.
+var GHOST_DONE_SHOW_MS = 10000;
+var ghostDoneTimer = null;
+
+function clearGhostDoneTimer() {
+    if (ghostDoneTimer !== null) {
+        clearTimeout(ghostDoneTimer);
+        ghostDoneTimer = null;
+    }
+}
+
 function sendSegmentAlert(segmentName, rivalName, rivalTime) {
     // RIVAL_TIME is not sent: the watch shows the ahead/behind state baked into
     // RIVAL_NAME and never reads RIVAL_TIME. (rivalTime kept in the signature
     // for call-site clarity; key kept reserved in package.json for alignment.)
     var message = {};
     message[Keys.SEGMENT_ACTIVE] = 1;
-    message[Keys.SEGMENT_NAME] = segmentName || 'Segment';
+    message[Keys.SEGMENT_NAME] = (segmentName || 'Segment').slice(0, SEGMENT_NAME_MAX);
     message[Keys.RIVAL_NAME] = rivalName || 'PR';
 
     Pebble.sendAppMessage(message,
@@ -250,6 +274,15 @@ function updateGhostRace(lat, lng) {
     if (pos.ghostFinished) {
         sendSegmentAlert(name, GhostRacing.gapLabel(pos), 0);
         GhostRacing.stopRacing();
+        // Show "ghost done" for a while, then clear the banner -- unless a
+        // Strava segment's alert has taken it over meanwhile.
+        clearGhostDoneTimer();
+        ghostDoneTimer = setTimeout(function () {
+            ghostDoneTimer = null;
+            if (activeSegment === null) {
+                sendSegmentEnd();
+            }
+        }, GHOST_DONE_SHOW_MS);
         return;
     }
 
@@ -272,6 +305,8 @@ function reportFix(location) {
         return;
     }
     GhostRacing.noteMoving(report.moving);
+    lastReportAt = Date.now();
+    lastGeoErrorCode = 0;
     if (report.pace > 0) {
         sendPaceUpdate(report.pace, report.moving);
     } else {
@@ -344,8 +379,48 @@ function checkSegments(lat, lng) {
 /**
  * Handle GPS error
  */
+// When the phone has no report to send, it still tells the watch about its
+// GPS every GPS_STATE_EVERY_MS, so the watch can tell "no fix yet" (keep going)
+// from "the phone's GPS stopped" (its app was suspended: only the runner can
+// fix that). Values match run_session.h.
+var GPS_STATE_EVERY_MS = 5000;
+var GPS_STATE_SEARCHING = 1;
+var GPS_STATE_OFF = 2;
+var POSITION_DENIED = 1; // PositionError.PERMISSION_DENIED
+var gpsStateTimer = null;
+var lastReportAt = 0;
+var lastGeoErrorCode = 0;
+
+function sendGpsState() {
+    if (Date.now() - lastReportAt < GPS_STATE_EVERY_MS) {
+        return;
+    }
+    var message = {};
+    message[Keys.GPS_STATE] = lastGeoErrorCode === POSITION_DENIED
+        ? GPS_STATE_OFF : GPS_STATE_SEARCHING;
+    Pebble.sendAppMessage(message);
+}
+
+function startGpsState() {
+    // A fresh watch starts with a clean slate; a denial is re-reported by
+    // the new watch's error callback if it still holds.
+    lastReportAt = Date.now();
+    lastGeoErrorCode = 0;
+    if (gpsStateTimer === null) {
+        gpsStateTimer = setInterval(sendGpsState, GPS_STATE_EVERY_MS);
+    }
+}
+
+function stopGpsState() {
+    if (gpsStateTimer !== null) {
+        clearInterval(gpsStateTimer);
+        gpsStateTimer = null;
+    }
+}
+
 function handleLocationError(error) {
     console.log('GPS Error: ' + error.message);
+    lastGeoErrorCode = error.code;
 }
 
 /**
@@ -362,7 +437,8 @@ function startDebugSimulator() {
             return;
         }
 
-        var targetPace = paceCalculator.getTargetPace();
+        // A plan step without a target (0) jogs at an easy 6:00/km.
+        var targetPace = paceCalculator.getTargetPace() || 360;
         var simulatedPace = targetPace + debugPaceOffset;
         var metersPerSecond = 1000 / simulatedPace;
         var deltaLat = (metersPerSecond / 111000);
@@ -415,6 +491,7 @@ function isEmulator() {
  * on the emulator (whose geolocation only ever returns a 1 km blur).
  */
 function startWatch() {
+    startGpsState();
     if (typeof navigator === 'undefined' || !navigator.geolocation || isEmulator()) {
         startDebugSimulator();
         return;
@@ -452,6 +529,7 @@ function startWatch() {
  */
 function stopWatch() {
     stopDebugSimulator();
+    stopGpsState();
 
     if (watchId !== null) {
         if (typeof navigator !== 'undefined' && navigator.geolocation) {
@@ -465,6 +543,7 @@ function startTracking() {
     if (isTracking) return;
 
     console.log('Starting GPS tracking...');
+    clearGhostDoneTimer();
     isTracking = true;
     isPaused = false;
     paceCalculator.reset();
@@ -484,10 +563,16 @@ function startTracking() {
 /**
  * Stop GPS tracking
  */
-function stopTracking() {
+/**
+ * Stop tracking and save the run.
+ * @param {Object|null} [summary] the watch's record of the run, sent with STOP
+ *   (watch_commands.parseRunSummary); the phone's numbers stand in without it
+ */
+function stopTracking(summary) {
     if (!isTracking && !isPaused) return;
 
     console.log('Stopping GPS tracking...');
+    clearGhostDoneTimer();
     isTracking = false;
     isPaused = false;
 
@@ -498,11 +583,8 @@ function stopTracking() {
         activeSegment = null;
     }
 
-    // Record the run to server
     var elapsed = paceCalculator.getElapsedTime();
     var distance = paceCalculator.getTotalDistance();
-    var avgPace = paceCalculator.getAveragePace();
-    var targetPace = paceCalculator.getTargetPace();
 
     // Save this run as a ghost rival for next time, then clear the watch rival.
     if (fullTrack.length >= 5) {
@@ -513,24 +595,19 @@ function stopTracking() {
     }
     sendSegmentEnd();
 
-    // Calculate composure (how close to target pace)
-    var composure = 100;
-    if (avgPace > 0 && targetPace > 0) {
-        var paceRatio = avgPace / targetPace;
-        composure = Math.max(0, Math.min(100, 100 - Math.abs(1 - paceRatio) * 100));
-    }
+    // The watch's record is what the runner saw; the phone's stands in.
+    var runData = RunRecord.buildRunRecord(summary || null, {
+        elapsed: elapsed,
+        distance: distance,
+        avgPace: paceCalculator.getAveragePace(),
+        targetPace: paceCalculator.getTargetPace()
+    }, fullTrack);
+    console.log('Run record (' + (summary ? 'watch' : 'phone') + '): ' +
+        runData.distance + ' m in ' + runData.elapsed + ' s, escaped ' +
+        runData.escaped + ', ' + runData.gpxData.length + ' track points');
 
     // Save run if meaningful (> 30 seconds)
-    if (elapsed > 30) {
-        var runData = {
-            distance: distance,
-            elapsed: elapsed,
-            avgPace: avgPace,
-            composure: composure,
-            escaped: composure >= 50,
-            gpxData: paceCalculator.getGpsTrack()
-        };
-
+    if (runData.elapsed > 30) {
         ServerClient.saveRun(runData).then(function (result) {
             console.log('Run saved to server: ' + result.runId);
             // Optionally sync to Strava
@@ -576,7 +653,11 @@ function handleAppMessage(e) {
             GhostRacing.resume();
         },
         setTargetPace: function (pace) {
+            // 0: a plan step without a target.
             paceCalculator.setTargetPace(pace);
+        },
+        requestPlans: function () {
+            sendAllPlans();
         }
     });
 }
@@ -601,9 +682,7 @@ Pebble.addEventListener('ready', function () {
     });
 
     sendConnectedStatus();
-    sendAllPlans().catch(function (err) {
-        console.log('Failed to send plans: ' + err);
-    });
+    sendAllPlans();
 
     // Load cached segments on startup
     if (StravaAuth.isAuthenticated()) {
@@ -665,6 +744,9 @@ if (typeof module !== 'undefined' && module.exports) {
         stopWatch: stopWatch,
         handleAppMessage: handleAppMessage,
         reportFix: reportFix,
+        updateGhostRace: updateGhostRace,
+        handleLocationError: handleLocationError,
+        sendSegmentAlert: sendSegmentAlert,
         isTracking: function () { return isTracking; },
         isPaused: function () { return isPaused; },
         watchId: function () { return watchId; }

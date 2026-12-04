@@ -23,6 +23,14 @@
  */
 function reportForFix(calculator, location, moveThresholdMps, onAccepted) {
   if (!calculator.addLocation(location)) {
+    // Too scattered to place, but its Doppler speed may still be good: keep
+    // the watch's pace and movement live without adding it to the track.
+    if (calculator.useSpeedOnly(location) && calculator.hasSpeed()) {
+      return {
+        pace: calculator.getCurrentPace(),
+        moving: calculator.isMoving()
+      };
+    }
     return null;
   }
   if (onAccepted) {

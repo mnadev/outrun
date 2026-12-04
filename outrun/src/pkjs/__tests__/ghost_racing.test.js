@@ -64,6 +64,71 @@ describe('GhostRacing', () => {
     });
   });
 
+  describe('storage', () => {
+    // A fix a second for n seconds.
+    function oneHertz(n) {
+      const points = [];
+      for (let i = 0; i < n; i++) {
+        points.push({ lat: 40.7 + i * 0.00003, lng: -73.9, timestamp: 1000000 + i * 1000 });
+      }
+      return points;
+    }
+
+    it('keeps only the newest 3 runs', () => {
+      for (let i = 0; i < 4; i++) {
+        GhostRacing.saveGhost('Run ' + i, oneHertz(20), 20000, 60);
+      }
+      expect(GhostRacing.loadGhosts().map((g) => g.name)).toEqual(['Run 3', 'Run 2', 'Run 1']);
+    });
+
+    it('thins a saved run to a point every 5 s, keeping both ends', () => {
+      const ghost = GhostRacing.saveGhost('Thin', oneHertz(61), 60000, 180);
+      expect(ghost.points.length).toBe(13); // 0, 5, ..., 60 s
+      expect(ghost.points[0].timestamp).toBe(0);
+      expect(ghost.points[12].timestamp).toBe(60000);
+    });
+
+    it('an old 20-run store loads as its newest 3', () => {
+      const old = [];
+      for (let i = 0; i < 20; i++) {
+        old.push({ id: 'g' + i, name: 'R' + i, points: [], totalTime: 1, totalDistance: 1 });
+      }
+      localStorage.setItem('outrun_ghost_runs', JSON.stringify(old));
+      expect(GhostRacing.loadGhosts().map((g) => g.id)).toEqual(['g0', 'g1', 'g2']);
+    });
+
+    it('full storage drops the oldest run and still keeps the new one', () => {
+      GhostRacing.saveGhost('A', oneHertz(20), 20000, 60);
+      GhostRacing.saveGhost('B', oneHertz(20), 20000, 60);
+      const realSet = localStorage.setItem;
+      let refused = 0;
+      localStorage.setItem = function (key, value) {
+        if (JSON.parse(value).length > 2) {
+          refused++;
+          throw new Error('QuotaExceededError');
+        }
+        realSet.call(this, key, value);
+      };
+      try {
+        expect(GhostRacing.saveGhost('C', oneHertz(20), 20000, 60)).not.toBeNull();
+      } finally {
+        localStorage.setItem = realSet;
+      }
+      expect(refused).toBe(1);
+      expect(GhostRacing.loadGhosts().map((g) => g.name)).toEqual(['C', 'B']);
+    });
+
+    it('storage that always refuses never breaks saving', () => {
+      const realSet = localStorage.setItem;
+      localStorage.setItem = function () { throw new Error('denied'); };
+      try {
+        expect(GhostRacing.saveGhost('X', oneHertz(20), 20000, 60)).not.toBeNull();
+      } finally {
+        localStorage.setItem = realSet;
+      }
+    });
+  });
+
   describe('pausing', () => {
     function straightGhost() {
       // 1 km in 300 s, a point every 10 s.

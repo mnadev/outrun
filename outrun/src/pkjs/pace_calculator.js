@@ -558,6 +558,35 @@ PaceCalculator.prototype.pushPaceSample = function (timestamp) {
  * Whether there is a velocity estimate yet (needs two accepted fixes since
  * the start or the last resume).
  */
+/**
+ * A fix too scattered to place (accuracy beyond MAX_ACCURACY_M) still carries
+ * the chip's Doppler speed, which is measured independently of the position:
+ * downtown, positions scatter while the speed stays good. Use it for speed and
+ * movement only, so the watch's pace stays live; the position, the track and
+ * the distance wait for the next fix that can be placed. After a short burst
+ * its average speed spans the interval, so nothing is lost; after one longer
+ * than GAP_SEC the straight line is counted, exact on a straight road and
+ * short of the true path around corners.
+ * Call only after addLocation() rejected the fix.
+ * @returns {boolean} the speed was used
+ */
+PaceCalculator.prototype.useSpeedOnly = function (location) {
+  if (!location || !(location.accuracy > MAX_ACCURACY_M) ||
+      this.locations.length === 0 || !(location.timestamp > this.lastTimestamp)) {
+    return false;
+  }
+  var chip = this.chipReading(location.speed);
+  if (chip === null) {
+    return false;
+  }
+  this.chipActive = true;
+  this.chipSpeed = this.chipSpeed === null
+    ? chip : this.chipSpeed + CHIP_SMOOTHING * (chip - this.chipSpeed);
+  this.currentSpeed = this.chipSpeed;
+  this.updateMoving(chip);
+  return true;
+};
+
 PaceCalculator.prototype.hasSpeed = function () {
   return this.locations.length >= 2;
 };

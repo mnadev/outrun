@@ -44,6 +44,10 @@ static char s_plan_name[PLAN_NAME_MAX];
 typedef enum { HB_OFF, HB_SOFT, HB_RAPID } HbMode;
 static HbMode s_hb_mode;
 #if !defined(PBL_PLATFORM_APLITE)
+// The picked plan can't start (it was re-sent and isn't there any more).
+static bool s_plan_missing;
+#endif
+#if !defined(PBL_PLATFORM_APLITE)
 // The mode we're waiting to enter, and the run time it first appeared. A mode
 // switch only happens after the want has held for HB_HOLD_SEC of run time, so
 // a noisy pace at the edge doesn't flap the heartbeat. Compiled out on
@@ -393,6 +397,12 @@ static void draw_band(GContext *ctx, const RunLayout *l, GColor bg, const char *
 static const char *status_for(const RunView *v, GColor *bg) {
   switch (v->state) {
   case RUN_IDLE:
+#if !defined(PBL_PLATFORM_APLITE)
+    if (s_plan_missing) {
+      *bg = BAND_BAD;
+      return "PLAN MISSING";
+    }
+#endif
     *bg = ui_accent();
     return "SELECT TO START";
   case RUN_PAUSED:
@@ -405,6 +415,23 @@ static const char *status_for(const RunView *v, GColor *bg) {
   default:
     break;
   }
+
+#if !defined(PBL_PLATFORM_APLITE)
+  if (!v->fresh) {
+    // The phone, not the sky: it's out of reach, or its GPS stopped (a
+    // locked iPhone stops the app's GPS for good). Only the runner can fix
+    // either.
+    if (!connection_service_peek_pebble_app_connection()) {
+      *bg = BAND_WARN;
+      return "NO PHONE";
+    }
+    PhoneGps gps = run_session_phone_gps();
+    if (gps != PHONE_GPS_OK) {
+      *bg = BAND_WARN;
+      return gps == PHONE_GPS_OFF ? "PHONE GPS OFF" : "CHECK PHONE";
+    }
+  }
+#endif
 
   if (!v->chasing) {
     // A plan step without a pace target: speak to the heart rate, if any.
@@ -902,6 +929,11 @@ static void start_run(void) {
     s_rival_active = false;
     subscribe_tick();
   }
+#if !defined(PBL_PLATFORM_APLITE)
+  // Show "PLAN MISSING" when the picked plan can't start, clear it when it can.
+  s_plan_missing = !started && run_session_get_type() == SESSION_PLANNED;
+  run_window_update();
+#endif
 }
 
 static void pause_run(void) {
@@ -1045,6 +1077,7 @@ static void push_window(void) {
   s_show_summary = false;
   s_hb_mode = HB_OFF;
 #if !defined(PBL_PLATFORM_APLITE)
+  s_plan_missing = false;
   s_hb_hold_want = HB_OFF;
   s_hb_hold_since = 0;
 #endif

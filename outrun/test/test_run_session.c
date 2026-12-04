@@ -8,6 +8,7 @@
 #include "../src/c/plan.h"
 #include "../src/c/run_session.h"
 #include "../src/c/run_state.h"
+#include "../src/c/run_summary.h"
 #include "../src/c/settings.h"
 #include "support/comm_stub.h"
 #include "support/mock_watch.h"
@@ -171,6 +172,73 @@ void test_manual_pause_and_resume_tell_the_phone_and_buzz(void) {
   TEST_ASSERT_TRUE(last_pattern_is(HAPTIC_RUN_RESUMED));
 }
 
+void test_a_restarted_phone_is_told_the_run_goes_on(void) {
+  run_session_prepare_quick();
+  run_session_start_quick();
+  seconds(3, 300);
+  comm_stub_reset();
+  run_session_phone_ready();
+  TEST_ASSERT_EQUAL(CMD_RESUME, comm_stub_last_command());
+  TEST_ASSERT_EQUAL_INT32(pace_engine_get_data()->target_pace_sec_per_km,
+                          comm_stub_last_target_pace());
+}
+
+void test_a_restarted_phone_during_auto_pause_tracks_again(void) {
+  run_session_prepare_quick();
+  run_session_start_quick();
+  run_session_set_moving(false);
+  seconds(10, 0);
+  TEST_ASSERT_TRUE(run_session_is_auto_paused());
+  comm_stub_reset();
+  run_session_phone_ready();
+  TEST_ASSERT_EQUAL(CMD_RESUME, comm_stub_last_command());
+}
+
+void test_a_restarted_phone_leaves_a_manual_pause_alone(void) {
+  run_session_prepare_quick();
+  run_session_start_quick();
+  seconds(3, 300);
+  run_session_pause();
+  comm_stub_reset();
+  run_session_phone_ready();
+  TEST_ASSERT_EQUAL(0, comm_stub_command_count());
+}
+
+void test_a_phone_starting_before_a_run_is_told_nothing(void) {
+  run_session_prepare_quick();
+  comm_stub_reset();
+  run_session_phone_ready();
+  TEST_ASSERT_EQUAL(0, comm_stub_command_count());
+}
+
+void test_phone_gps_silence_and_off(void) {
+  run_session_prepare_quick();
+  run_session_start_quick();
+  run_session_note_phone_gps(0); // a report
+  TEST_ASSERT_EQUAL(PHONE_GPS_OK, run_session_phone_gps());
+  seconds(14, 0);
+  TEST_ASSERT_EQUAL(PHONE_GPS_OK, run_session_phone_gps());
+  seconds(1, 0); // 15 s without a word: its GPS isn't running
+  TEST_ASSERT_EQUAL(PHONE_GPS_SILENT, run_session_phone_gps());
+  run_session_note_phone_gps(GPS_STATE_SEARCHING); // no fix, but alive
+  TEST_ASSERT_EQUAL(PHONE_GPS_OK, run_session_phone_gps());
+  run_session_note_phone_gps(GPS_STATE_OFF);
+  TEST_ASSERT_EQUAL(PHONE_GPS_OFF, run_session_phone_gps());
+}
+
+void test_a_new_run_starts_with_the_phone_gps_trusted(void) {
+  run_session_prepare_quick();
+  run_session_start_quick();
+  seconds(20, 0);
+  TEST_ASSERT_EQUAL(PHONE_GPS_SILENT, run_session_phone_gps());
+  run_state_stop();
+  run_session_stop();
+  run_state_reset();
+  run_session_prepare_quick();
+  run_session_start_quick();
+  TEST_ASSERT_EQUAL(PHONE_GPS_OK, run_session_phone_gps());
+}
+
 void test_auto_pause_and_resume_buzz(void) {
   run_session_prepare_quick();
   run_session_start_quick();
@@ -269,6 +337,45 @@ void test_finishing_a_plan_stops_the_run_and_buzzes(void) {
   TEST_ASSERT_EQUAL(RUN_COMPLETE, run_state_get());
   TEST_ASSERT_EQUAL(CMD_STOP, comm_stub_last_command());
   TEST_ASSERT_TRUE(last_pattern_is(HAPTIC_PLAN_COMPLETE));
+  // The STOP carries the watch's record of the finished plan.
+  const uint8_t *summary = comm_stub_run_summary();
+  TEST_ASSERT_NOT_NULL(summary);
+  TEST_ASSERT_EQUAL_UINT8(RUN_SUMMARY_VERSION, summary[0]);
+  TEST_ASSERT_EQUAL_UINT8(run_state_get_stats()->elapsed_seconds, summary[1]);
+  TEST_ASSERT_EQUAL_HEX8(0x06, summary[15] & 0x06); // planned, completed
+  TEST_ASSERT_EQUAL_UINT8(0, summary[16]);          // plan slot 0
+}
+
+void test_a_distance_jump_over_short_steps_keeps_the_rest(void) {
+  // 100 m, 100 m recovery, then 1000 m.
+  static const uint8_t plan[] = {
+    0x0D, 0x64, 0x00, 0x2C, 0x01, 0x4A, 0x01,
+    0x06, 0x64, 0x00, 0x00, 0x00, 0x00, 0x00,
+    0x0D, 0xE8, 0x03, 0x2C, 0x01, 0x4A, 0x01,
+  };
+  TEST_ASSERT_TRUE(plan_store_add(3, "Short", 3, plan, sizeof(plan)));
+  run_session_prepare_planned(3);
+  TEST_ASSERT_TRUE(run_session_start_planned(3));
+  feed_phone(40, 300);
+  // A GPS gap's straight line crosses two step ends in one tick.
+  feed_phone(250, 300);
+  TEST_ASSERT_EQUAL_UINT8(2, run_session_get_progress()->segment_index);
+  TEST_ASSERT_EQUAL_UINT32(50, run_session_get_progress()->segment_distance_m);
+  // The new step counts on from the carried start.
+  feed_phone(260, 300);
+  TEST_ASSERT_EQUAL_UINT32(60, run_session_get_progress()->segment_distance_m);
+}
+
+void test_each_plan_step_tells_the_phone_its_target(void) {
+  // 5 s at a 5:00-5:30 pace target, then 5 s with no target.
+  uint8_t packed[] = {0x09, 0x05, 0x00, 0x2C, 0x01, 0x4A, 0x01,
+                      0x02, 0x05, 0x00, 0x00, 0x00, 0x00, 0x00};
+  TEST_ASSERT_TRUE(plan_store_add(0, "Steps", 2, packed, sizeof(packed)));
+  run_session_prepare_planned(0);
+  run_session_start_planned(0);
+  TEST_ASSERT_EQUAL_INT32(315, comm_stub_last_target_pace());
+  seconds(6, 300);
+  TEST_ASSERT_EQUAL_INT32(0, comm_stub_last_target_pace());
 }
 
 // --- Phone restarts and clawbacks --------------------------------------------
@@ -361,6 +468,12 @@ int main(void) {
   RUN_TEST(test_stale_pace_stops_pace_alerts);
   RUN_TEST(test_getting_caught_buzzes_once);
   RUN_TEST(test_manual_pause_and_resume_tell_the_phone_and_buzz);
+  RUN_TEST(test_a_restarted_phone_is_told_the_run_goes_on);
+  RUN_TEST(test_a_restarted_phone_during_auto_pause_tracks_again);
+  RUN_TEST(test_a_restarted_phone_leaves_a_manual_pause_alone);
+  RUN_TEST(test_a_phone_starting_before_a_run_is_told_nothing);
+  RUN_TEST(test_phone_gps_silence_and_off);
+  RUN_TEST(test_a_new_run_starts_with_the_phone_gps_trusted);
   RUN_TEST(test_auto_pause_and_resume_buzz);
   RUN_TEST(test_isolated_blip_does_not_resume_run);
   RUN_TEST(test_pausing_during_auto_pause_holds_the_pause);
@@ -369,6 +482,8 @@ int main(void) {
   RUN_TEST(test_warmup_without_a_target_does_not_chase);
   RUN_TEST(test_pace_step_chases);
   RUN_TEST(test_finishing_a_plan_stops_the_run_and_buzzes);
+  RUN_TEST(test_each_plan_step_tells_the_phone_its_target);
+  RUN_TEST(test_a_distance_jump_over_short_steps_keeps_the_rest);
   RUN_TEST(test_phone_restart_mid_plan_keeps_the_run);
   RUN_TEST(test_phone_restart_early_holds_then_recounts);
   RUN_TEST(test_phone_clawback_holds_then_resumes);

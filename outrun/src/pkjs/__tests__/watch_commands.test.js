@@ -110,4 +110,89 @@ describe('stop while paused', function () {
     expect(cleared).toBe(true);
     expect(watchId).toBeNull();
   });
+
+  // The watch's run record (run_summary.c, v1, little-endian): 1:02:05 and
+  // 10,250 m chasing 5:00/km, avg HR 151, caught twice, closest 3 m, a
+  // completed plan in slot 2, finishing 42 m clear.
+  var SUMMARY = [1, 0x8D, 0x0E, 0, 0, 0x0A, 0x28, 0, 0, 0x2C, 0x01, 151, 2,
+    3, 0, 0x07, 2, 42];
+
+  test('decodes the watch run summary', function () {
+    expect(WatchCommands.parseRunSummary(SUMMARY)).toEqual({
+      version: 1,
+      elapsedSec: 3725,
+      distanceM: 10250,
+      targetPace: 300,
+      avgHr: 151,
+      catches: 2,
+      closestCallM: 3,
+      chased: true,
+      planned: true,
+      planCompleted: true,
+      planIndex: 2,
+      finalLeadM: 42
+    });
+  });
+
+  test('a later summary version with extra bytes still decodes', function () {
+    var longer = SUMMARY.slice();
+    longer[0] = 2;
+    longer.push(9, 9, 9);
+    expect(WatchCommands.parseRunSummary(longer).distanceM).toBe(10250);
+  });
+
+  test('a missing, short or version-0 summary is null', function () {
+    expect(WatchCommands.parseRunSummary(undefined)).toBeNull();
+    expect(WatchCommands.parseRunSummary(SUMMARY.slice(0, 17))).toBeNull();
+    var zero = SUMMARY.slice();
+    zero[0] = 0;
+    expect(WatchCommands.parseRunSummary(zero)).toBeNull();
+  });
+
+  test('no plan reads as planIndex null', function () {
+    var quick = SUMMARY.slice();
+    quick[15] = 1;
+    quick[16] = 0xFF;
+    var s = WatchCommands.parseRunSummary(quick);
+    expect(s.planned).toBe(false);
+    expect(s.planIndex).toBeNull();
+  });
+
+  function handlersRecording(log) {
+    return {
+      startTracking: function () { log.push('start'); },
+      stopTracking: function (summary) { log.push(['stop', summary]); },
+      pauseTracking: function () { log.push('pause'); },
+      resumeTracking: function () { log.push('resume'); },
+      requestPlans: function () { log.push('plans'); },
+      setTargetPace: function () {}
+    };
+  }
+
+  test('STOP hands over the summary sent with it (raw keys)', function () {
+    var log = [];
+    var payload = makePayload(WatchCommands.MessageKeys.COMMAND,
+      WatchCommands.Commands.STOP);
+    payload[WatchCommands.MessageKeys.RUN_SUMMARY] = SUMMARY;
+    WatchCommands.applyWatchPayload(payload, handlersRecording(log));
+    expect(log[0][0]).toBe('stop');
+    expect(log[0][1].elapsedSec).toBe(3725);
+  });
+
+  test('STOP without a summary hands over null', function () {
+    var log = [];
+    WatchCommands.applyWatchPayload(
+      makePayload(WatchCommands.MessageKeys.COMMAND, WatchCommands.Commands.STOP),
+      handlersRecording(log));
+    expect(log).toEqual([['stop', null]]);
+  });
+
+  test('REQUEST_PLANS asks for the plans', function () {
+    var log = [];
+    WatchCommands.applyWatchPayload(
+      makePayload(WatchCommands.MessageKeys.COMMAND,
+        WatchCommands.Commands.REQUEST_PLANS),
+      handlersRecording(log));
+    expect(log).toEqual(['plans']);
+  });
 });

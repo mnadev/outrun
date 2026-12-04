@@ -73,7 +73,20 @@ void plan_store_set_expected_total(uint8_t total);
 uint8_t plan_store_expected_total(void);
 uint8_t plan_store_count(void);
 const RunPlan *plan_store_get(uint8_t index);
-const RunPlan *plan_store_get_by_index(uint8_t list_index);
+
+// The plans menu lists only the plans that arrived: a slot whose send failed
+// is skipped. plan_store_listed() gives the store index of a menu row
+// (PLAN_STORE_NONE past the end). aplite (24KB in all) lists slots as they are.
+#define PLAN_STORE_NONE 0xFF
+#if defined(PBL_PLATFORM_APLITE)
+static inline uint8_t plan_store_listed_count(void) { return plan_store_count(); }
+static inline uint8_t plan_store_listed(uint8_t row) { return row; }
+#else
+uint8_t plan_store_listed_count(void);
+uint8_t plan_store_listed(uint8_t row);
+/** Some plans the phone announced never arrived, or none did: ask again. */
+bool plan_store_incomplete(void);
+#endif
 
 bool plan_parse_segment(const uint8_t *data, PlanSegment *segment);
 /** Step name for the run screen: "WARMUP", "RUN", "RECOVER", "COOLDOWN". */

@@ -58,6 +58,33 @@ void run_session_set_moving(bool moving);
  * (clawback) and a big drop re-anchors the offset (phone restart).
  */
 void run_session_set_phone_distance(uint32_t phone_m);
+
+/**
+ * The phone app announced itself (KEY_CONNECTED). If a run is going (or
+ * auto-paused), it was restarted mid-run: tell it to track again.
+ */
+void run_session_phone_ready(void);
+
+#if !defined(PBL_PLATFORM_APLITE)
+// Phone GPS_STATE values (index.js): no usable fix lately, or location off.
+#define GPS_STATE_SEARCHING 1
+#define GPS_STATE_OFF 2
+
+typedef enum { PHONE_GPS_OK, PHONE_GPS_OFF, PHONE_GPS_SILENT } PhoneGps;
+
+/**
+ * The phone said something about its GPS: a report (pace or MOVING,
+ * gps_state 0) or, when it has none to send, a GPS_STATE.
+ */
+void run_session_note_phone_gps(uint8_t gps_state);
+
+/**
+ * What the phone's GPS is doing, by run time: silent after
+ * PHONE_GPS_SILENT_SEC without a word (its app was suspended or killed, or
+ * the phone is out of reach), off when it says location is off.
+ */
+PhoneGps run_session_phone_gps(void);
+#endif
 /** True while the run is paused by auto-pause (vs. a manual pause). */
 bool run_session_is_auto_paused(void);
 /** Clear auto-pause bookkeeping on a manual pause/resume/stop. */

@@ -202,4 +202,74 @@ bool persist_exists(uint32_t key);
 int persist_read_data(uint32_t key, void *buffer, size_t length);
 int persist_write_data(uint32_t key, const void *data, size_t length);
 
+
+// --- AppMessage (comm.c) --------------------------------------------------------
+// A fake of the SDK's AppMessage for test_comm (support/pebble_fake.c): tests
+// build inbound messages with dict_write_* / fake_dict_write_cstring and
+// deliver them; what comm.c sends is recorded, and the test decides whether
+// each send was delivered or failed.
+
+typedef enum {
+  APP_MSG_OK = 0,
+  APP_MSG_SEND_TIMEOUT = 1 << 1,
+  APP_MSG_BUSY = 1 << 6,
+} AppMessageResult;
+
+typedef enum { DICT_OK = 0 } DictionaryResult;
+
+#define FAKE_TUPLE_BYTES 256
+#define FAKE_DICT_TUPLES 16
+
+typedef struct {
+  uint32_t key;
+  uint16_t length;
+  union {
+    int32_t int32;
+    char cstring[FAKE_TUPLE_BYTES];
+    uint8_t data[FAKE_TUPLE_BYTES];
+  } value[1];
+} Tuple;
+
+typedef struct {
+  Tuple tuples[FAKE_DICT_TUPLES];
+  int count;
+} DictionaryIterator;
+
+Tuple *dict_find(const DictionaryIterator *iter, const uint32_t key);
+DictionaryResult dict_write_int32(DictionaryIterator *iter, const uint32_t key,
+                                  const int32_t value);
+DictionaryResult dict_write_data(DictionaryIterator *iter, const uint32_t key,
+                                 const uint8_t *data, const uint16_t size);
+
+typedef void (*AppMessageInboxReceived)(DictionaryIterator *iterator, void *context);
+typedef void (*AppMessageInboxDropped)(AppMessageResult reason, void *context);
+typedef void (*AppMessageOutboxSent)(DictionaryIterator *iterator, void *context);
+typedef void (*AppMessageOutboxFailed)(DictionaryIterator *iterator,
+                                       AppMessageResult reason, void *context);
+
+AppMessageInboxReceived app_message_register_inbox_received(AppMessageInboxReceived cb);
+AppMessageInboxDropped app_message_register_inbox_dropped(AppMessageInboxDropped cb);
+AppMessageOutboxSent app_message_register_outbox_sent(AppMessageOutboxSent cb);
+AppMessageOutboxFailed app_message_register_outbox_failed(AppMessageOutboxFailed cb);
+void app_message_deregister_callbacks(void);
+AppMessageResult app_message_open(const uint32_t size_inbound,
+                                  const uint32_t size_outbound);
+AppMessageResult app_message_outbox_begin(DictionaryIterator **iterator);
+AppMessageResult app_message_outbox_send(void);
+
+// --- Test helpers -------------------------------------------------------------
+
+void fake_pebble_reset(void);
+void fake_dict_clear(DictionaryIterator *iter);
+void fake_dict_write_cstring(DictionaryIterator *iter, uint32_t key, const char *s);
+/** Deliver an inbound message to the registered inbox handler. */
+void fake_app_message_deliver(DictionaryIterator *iter);
+/** The index-th message sent (oldest first), and how many were sent. */
+const DictionaryIterator *fake_outbox_sent(int index);
+int fake_outbox_sent_count(void);
+/** A send awaits its delivered/failed callback. */
+bool fake_outbox_in_flight(void);
+/** Finish the send in flight: delivered (true) or failed (false). */
+void fake_outbox_finish(bool delivered);
+
 #endif // PEBBLE_H

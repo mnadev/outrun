@@ -8,6 +8,7 @@
 #include "plan.h"
 #include "run_session.h"
 #include "run_state.h"
+#include "run_summary.h"
 #include "run_window.h"
 
 #include <pebble.h>
@@ -18,8 +19,7 @@ enum {
   KEY_IS_RUNNING = 2,
   KEY_COMMAND = 3,
   KEY_SEGMENT_ACTIVE = 4,
-  // KEY_SEGMENT_NAME was 5: the watch ignores it. Keys are append-only, so
-  // the slot stays reserved.
+  KEY_SEGMENT_NAME = 5, // the phone still sends it; the watch ignores it
   KEY_RIVAL_NAME = 6,
   KEY_RIVAL_TIME = 7,
   KEY_CONNECTED = 8,
@@ -30,7 +30,9 @@ enum {
   KEY_PLAN_SEG_COUNT = 13,
   KEY_PLAN_DATA = 14,
   KEY_PLAN_TOTAL = 15,
-  KEY_MOVING = 16
+  KEY_MOVING = 16,
+  KEY_RUN_SUMMARY = 17,
+  KEY_GPS_STATE = 18
 };
 
 static CommPlanReceivedCallback s_plan_callback;
@@ -56,6 +58,13 @@ static bool s_pace_pending;
 static int32_t s_pace_value;
 static OutboxInFlight s_in_flight;
 static uint8_t s_attempts;
+#if !defined(PBL_PLATFORM_APLITE)
+// The finished run's record, and the one queued STOP it belongs to: that STOP
+// is queued as CMD_STOP_WITH_SUMMARY, so an older STOP still waiting can't
+// pick up a later run's record (comm_send_stop demotes it to a plain STOP).
+#define CMD_STOP_WITH_SUMMARY (CMD_STOP | 0x100)
+static uint8_t s_run_summary[RUN_SUMMARY_LEN];
+#endif
 
 static void cmd_pop(void) {
   if (s_cmd_count > 0) {
@@ -78,7 +87,14 @@ static void outbox_drain(void) {
   }
 
   if (s_cmd_count > 0) {
-    dict_write_int32(iter, KEY_COMMAND, s_cmd_queue[s_cmd_head]);
+    int command = s_cmd_queue[s_cmd_head];
+#if !defined(PBL_PLATFORM_APLITE)
+    if (command == CMD_STOP_WITH_SUMMARY) {
+      command = CMD_STOP;
+      dict_write_data(iter, KEY_RUN_SUMMARY, s_run_summary, RUN_SUMMARY_LEN);
+    }
+#endif
+    dict_write_int32(iter, KEY_COMMAND, command);
     if (app_message_outbox_send() == APP_MSG_OK) {
       s_in_flight = OUTBOX_CMD; // popped on confirmed send
     }
@@ -126,7 +142,11 @@ static void handle_plan_message(DictionaryIterator *iterator) {
 static void inbox_received_handler(DictionaryIterator *iterator, void *context) {
   Tuple *connected_tuple = dict_find(iterator, KEY_CONNECTED);
   if (connected_tuple) {
-    features_set_connected(connected_tuple->value->int32 == 1);
+    bool connected = connected_tuple->value->int32 == 1;
+    features_set_connected(connected);
+    if (connected) {
+      run_session_phone_ready();
+    }
   }
 
   // Movement state first: it may auto-resume the run (PAUSED -> ACTIVE) so a
@@ -148,6 +168,15 @@ static void inbox_received_handler(DictionaryIterator *iterator, void *context) 
   // Target pace is watch-authoritative (Settings / pace picker / UP-DOWN); the
   // phone never sends it back, so there is intentionally no inbound TARGET_PACE
   // handler here. Re-add one only if a phone-driven target is ever desired.
+
+#if !defined(PBL_PLATFORM_APLITE)
+  // Any GPS word from the phone (a report, or a GPS_STATE when it has none)
+  // shows its GPS is running; silence is what the run screen warns about.
+  Tuple *gps_tuple = dict_find(iterator, KEY_GPS_STATE);
+  if ((gps_tuple || moving_tuple || pace_tuple) && run_session_is_active()) {
+    run_session_note_phone_gps(gps_tuple ? (uint8_t)gps_tuple->value->int32 : 0);
+  }
+#endif
 
   Tuple *distance_tuple = dict_find(iterator, KEY_CURRENT_DISTANCE);
   if (distance_tuple && run_state_get() == RUN_ACTIVE) {
@@ -262,6 +291,26 @@ void comm_send_command(int command) {
   s_cmd_queue[tail] = command;
   s_cmd_count++;
   outbox_drain();
+}
+
+void comm_send_stop(const uint8_t *summary) {
+#if !defined(PBL_PLATFORM_APLITE)
+  if (summary) {
+    // A STOP still waiting (even one in flight, should it be retried) goes
+    // on without a record rather than with this run's.
+    for (uint8_t i = 0; i < s_cmd_count; i++) {
+      uint8_t slot = (uint8_t)((s_cmd_head + i) % CMD_QUEUE_MAX);
+      if (s_cmd_queue[slot] == CMD_STOP_WITH_SUMMARY) {
+        s_cmd_queue[slot] = CMD_STOP;
+      }
+    }
+    memcpy(s_run_summary, summary, RUN_SUMMARY_LEN);
+    comm_send_command(CMD_STOP_WITH_SUMMARY);
+    return;
+  }
+#endif
+  (void)summary;
+  comm_send_command(CMD_STOP);
 }
 
 void comm_send_target_pace(int32_t pace) {

@@ -3,6 +3,7 @@
  */
 
 #include "plans_window.h"
+#include "comm.h"
 #include "plan.h"
 #include "run_window.h"
 #include "settings.h"
@@ -12,8 +13,24 @@ static Window *s_window;
 static Layer *s_title_bar;
 static MenuLayer *s_menu;
 
+#if !defined(PBL_PLATFORM_APLITE)
+// Ask the phone to send its plans again when some never arrived, at most this
+// often; the menu reloads as they come in.
+#define PLANS_REQUEST_SEC 30
+static time_t s_last_request;
+
+static void request_missing_plans(void) {
+  time_t now = time(NULL);
+  if (plan_store_incomplete() && connection_service_peek_pebble_app_connection() &&
+      now - s_last_request >= PLANS_REQUEST_SEC) {
+    s_last_request = now;
+    comm_send_command(CMD_REQUEST_PLANS);
+  }
+}
+#endif
+
 static uint16_t menu_get_num_rows(MenuLayer *menu, uint16_t section_index, void *data) {
-  uint8_t count = plan_store_count();
+  uint8_t count = plan_store_listed_count();
   return count > 0 ? count : 1;
 }
 
@@ -41,7 +58,7 @@ static void describe(const RunPlan *plan, char *buffer, size_t size) {
 
 static void menu_draw_row(GContext *ctx, const Layer *cell_layer, MenuIndex *cell_index,
                           void *data) {
-  const RunPlan *plan = plan_store_get(cell_index->row);
+  const RunPlan *plan = plan_store_get(plan_store_listed(cell_index->row));
   if (!plan) {
     ui_menu_row(ctx, cell_layer, "No plans yet", "Open the phone app", 0, NULL);
     return;
@@ -52,8 +69,9 @@ static void menu_draw_row(GContext *ctx, const Layer *cell_layer, MenuIndex *cel
 }
 
 static void menu_select_click(MenuLayer *menu, MenuIndex *cell_index, void *data) {
-  if (plan_store_get(cell_index->row)) {
-    run_window_push_planned((uint8_t)cell_index->row);
+  uint8_t index = plan_store_listed(cell_index->row);
+  if (plan_store_get(index)) {
+    run_window_push_planned(index);
   }
 }
 
@@ -68,6 +86,9 @@ static void window_load(Window *window) {
                               .select_click = menu_select_click,
                           });
   menu_layer_set_click_config_onto_window(s_menu, window);
+#if !defined(PBL_PLATFORM_APLITE)
+  request_missing_plans();
+#endif
 }
 
 static void window_unload(Window *window) {

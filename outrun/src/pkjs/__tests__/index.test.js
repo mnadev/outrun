@@ -163,3 +163,104 @@ describe('duplicate watch protection', () => {
     expect(T.watchId()).toBeNull();
   });
 });
+
+describe('rival banner', () => {
+  const GhostRacing = require('../ghost_racing');
+
+  // Start a run with a 45 s ghost to race; with no navigator the debug
+  // simulator drives the fixes, as on the emulator.
+  function runAgainstShortGhost() {
+    const points = [];
+    for (let i = 0; i < 10; i++) {
+      points.push({ lat: 40.7 + i * 0.0001, lng: -73.9, timestamp: i * 5000 });
+    }
+    GhostRacing.saveGhost('Last run', points, 45000, 100);
+    T.handleAppMessage(payload(1)); // START: races the newest ghost
+    expect(GhostRacing.isRacing()).toBe(true);
+  }
+
+  function sent() {
+    return Pebble.sendAppMessage.mock.calls.map((c) => c[0]);
+  }
+
+  function ghostDoneShown() {
+    return sent().some((m) => m[4] === 1 && m[6] === 'ghost done');
+  }
+
+  function bannerCleared() {
+    return sent().some((m) => m[4] === 0);
+  }
+
+  // Run until the ghost finishes and its label goes to the watch.
+  function runUntilGhostDone() {
+    for (let s = 0; s < 90 && !ghostDoneShown(); s++) {
+      jest.advanceTimersByTime(1000);
+    }
+    expect(ghostDoneShown()).toBe(true);
+  }
+
+  test('"ghost done" shows, then the banner clears after 10 s', () => {
+    runAgainstShortGhost();
+    runUntilGhostDone();
+    expect(bannerCleared()).toBe(false);
+    jest.advanceTimersByTime(9000);
+    expect(bannerCleared()).toBe(false);
+    jest.advanceTimersByTime(1000);
+    expect(bannerCleared()).toBe(true);
+  });
+
+  test('stopping the run cancels the pending clear', () => {
+    runAgainstShortGhost();
+    runUntilGhostDone();
+    T.handleAppMessage(payload(2)); // STOP clears the banner itself
+    Pebble.sendAppMessage.mockClear();
+    jest.advanceTimersByTime(10000);
+    expect(sent()).toEqual([]);
+  });
+
+  test('segment names are capped for the watch', () => {
+    T.sendSegmentAlert('x'.repeat(200), 'PR', 0);
+    expect(sent()[0][5]).toBe('x'.repeat(31));
+    expect(sent()[0][6]).toBe('PR');
+  });
+});
+
+describe('phone GPS state', () => {
+  function startPhoneTracking() {
+    const watchPosition = jest.fn(() => 5);
+    global.navigator = { geolocation: { watchPosition, clearWatch: jest.fn() } };
+    T.handleAppMessage(payload(1)); // START with real geolocation
+  }
+
+  function gpsStates() {
+    return Pebble.sendAppMessage.mock.calls.map((c) => c[0][18]).filter((v) => v !== undefined);
+  }
+
+  test('no fix: "searching" every 5 s', () => {
+    startPhoneTracking();
+    jest.advanceTimersByTime(4999);
+    expect(gpsStates()).toEqual([]);
+    jest.advanceTimersByTime(10001);
+    expect(gpsStates()).toEqual([1, 1, 1]);
+  });
+
+  test('location permission denied says "off"', () => {
+    startPhoneTracking();
+    T.handleLocationError({ code: 1, message: 'denied' });
+    jest.advanceTimersByTime(5000);
+    expect(gpsStates()).toEqual([2]);
+  });
+
+  test('a manual pause stops it, and resume starts it again', () => {
+    startPhoneTracking();
+    T.handleAppMessage(payload(3)); // PAUSE
+    jest.advanceTimersByTime(20000);
+    expect(gpsStates()).toEqual([]);
+    T.handleAppMessage(payload(4)); // RESUME
+    jest.advanceTimersByTime(5000);
+    expect(gpsStates()).toEqual([1]);
+    T.handleAppMessage(payload(2)); // STOP
+    jest.advanceTimersByTime(20000);
+    expect(gpsStates()).toEqual([1]);
+  });
+});

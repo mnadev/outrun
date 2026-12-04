@@ -7,9 +7,16 @@
  * - Virtual pacers
  */
 
+var RunRecord = require('./run_record');
+
 // Storage
 var STORAGE_GHOST_RUNS = 'outrun_ghost_runs';
-var MAX_STORED_RUNS = 20;
+// Only the latest run is raced; a few more are kept. Each is thinned to a
+// point every 5 s (the gap label updates that often anyway) and capped, so
+// phone storage stays small (~3 x 1500 points at most).
+var MAX_STORED_RUNS = 3;
+var GHOST_MIN_GAP_MS = 5000;
+var GHOST_MAX_POINTS = 1500;
 
 // Ghost state
 var currentGhost = null;
@@ -52,7 +59,8 @@ function saveGhost(name, points, totalTime, totalDistance) {
 
   // Normalize timestamps relative to start
   var startTime = points[0].timestamp;
-  var normalizedPoints = points.map(function (p) {
+  var thinned = RunRecord.thinTrack(points, GHOST_MIN_GAP_MS, GHOST_MAX_POINTS);
+  var normalizedPoints = thinned.map(function (p) {
     return {
       lat: p.lat,
       lng: p.lng,
@@ -80,7 +88,7 @@ function saveGhost(name, points, totalTime, totalDistance) {
     ghosts = ghosts.slice(0, MAX_STORED_RUNS);
   }
 
-  localStorage.setItem(STORAGE_GHOST_RUNS, JSON.stringify(ghosts));
+  storeGhosts(ghosts);
   console.log('Ghost saved: ' + ghost.name);
 
   return ghost;
@@ -97,7 +105,8 @@ function loadGhosts() {
   }
   try {
     var ghosts = JSON.parse(stored);
-    return Array.isArray(ghosts) ? ghosts : [];
+    // An older build kept 20 full-resolution runs: keep the newest few.
+    return Array.isArray(ghosts) ? ghosts.slice(0, MAX_STORED_RUNS) : [];
   } catch (e) {
     // Corrupted storage must not stop a run from starting.
     console.log('Ignoring unreadable ghost storage: ' + e);
@@ -106,12 +115,34 @@ function loadGhosts() {
 }
 
 /**
+ * Write the stored ghosts. Storage can be full or refuse: then drop the
+ * oldest run and try once more, then give up quietly -- stopping a run must
+ * never fail over a ghost.
+ * @returns {boolean} stored
+ */
+function storeGhosts(ghosts) {
+  for (var attempt = 0; attempt < 2; attempt++) {
+    try {
+      localStorage.setItem(STORAGE_GHOST_RUNS, JSON.stringify(ghosts));
+      return true;
+    } catch (e) {
+      console.log('Ghost storage refused: ' + e);
+      if (ghosts.length <= 1) {
+        break;
+      }
+      ghosts = ghosts.slice(0, ghosts.length - 1);
+    }
+  }
+  return false;
+}
+
+/**
  * Delete a ghost by ID
  */
 function deleteGhost(ghostId) {
   var ghosts = loadGhosts();
   ghosts = ghosts.filter(function (g) { return g.id !== ghostId; });
-  localStorage.setItem(STORAGE_GHOST_RUNS, JSON.stringify(ghosts));
+  storeGhosts(ghosts);
 }
 
 /**
@@ -368,7 +399,7 @@ function createMockGhosts() {
     }
   ];
 
-  localStorage.setItem(STORAGE_GHOST_RUNS, JSON.stringify(mockGhosts));
+  storeGhosts(mockGhosts);
   return mockGhosts;
 }
 

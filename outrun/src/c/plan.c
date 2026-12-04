@@ -79,9 +79,31 @@ const RunPlan *plan_store_get(uint8_t index) {
   return &s_plans[index];
 }
 
-const RunPlan *plan_store_get_by_index(uint8_t list_index) {
-  return plan_store_get(list_index);
+#if !defined(PBL_PLATFORM_APLITE)
+uint8_t plan_store_listed_count(void) {
+  uint8_t listed = 0;
+  for (uint8_t i = 0; i < s_plan_count; i++) {
+    if (s_plans[i].segment_count > 0) {
+      listed++;
+    }
+  }
+  return listed;
 }
+
+uint8_t plan_store_listed(uint8_t row) {
+  for (uint8_t i = 0; i < s_plan_count; i++) {
+    if (s_plans[i].segment_count > 0 && row-- == 0) {
+      return i;
+    }
+  }
+  return PLAN_STORE_NONE;
+}
+
+bool plan_store_incomplete(void) {
+  uint8_t listed = plan_store_listed_count();
+  return listed == 0 || listed < s_expected_total;
+}
+#endif
 
 const char *plan_segment_label_caps(SegmentLabel label) {
   switch (label) {
@@ -180,12 +202,24 @@ void plan_progress_tick(PlanProgress *progress, uint32_t elapsed_sec,
     return;
   }
 
-  const PlanSegment *seg = &plan->segments[progress->segment_index];
-  progress->segment_elapsed_sec = elapsed_sec;
-  progress->segment_distance_m = distance_m;
-
-  if (segment_is_complete(seg, elapsed_sec, distance_m)) {
+  // One tick can cross several step ends (a GPS-gap distance jump over a
+  // short recovery): advance through all of them, carrying what's left over
+  // into the next step, so the plan stays in step with the run.
+  while (progress->active) {
+    const PlanSegment *seg = &plan->segments[progress->segment_index];
+    progress->segment_elapsed_sec = elapsed_sec;
+    progress->segment_distance_m = distance_m;
+    if (!segment_is_complete(seg, elapsed_sec, distance_m)) {
+      return;
+    }
     plan_progress_advance(progress);
+    if (seg->end_type == SEG_END_DURATION) {
+      elapsed_sec -= seg->end_value;
+      distance_m = 0;
+    } else {
+      distance_m -= seg->end_value;
+      elapsed_sec = 0;
+    }
   }
 }
 
