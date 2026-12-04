@@ -44,3 +44,12 @@ void watch_heart_rate_stop(void) {
     s_watch->heart_rate_stop();
   }
 }
+
+#if !defined(PBL_PLATFORM_APLITE)
+uint32_t watch_step_count(void) {
+  if (s_watch && s_watch->step_count) {
+    return s_watch->step_count();
+  }
+  return 0;
+}
+#endif

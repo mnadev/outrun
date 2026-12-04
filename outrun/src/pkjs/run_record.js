@@ -102,7 +102,9 @@ function buildRunRecord(summary, phone, track) {
     closestCallM: summary.closestCallM,
     targetPace: summary.targetPace > 0 ? summary.targetPace : null,
     // Seconds in heart-rate zones Z1..Z5 (a watch with heart rate, v2 record).
-    hrZonesSec: summary.zoneSec || null
+    hrZonesSec: summary.zoneSec || null,
+    // Steps a minute from the watch's pedometer (v3 record).
+    avgCadence: summary.avgCadence || null
   };
 }
 

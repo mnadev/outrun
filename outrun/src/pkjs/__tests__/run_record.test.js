@@ -24,7 +24,8 @@ var SUMMARY = {
   planCompleted: true,
   planIndex: 2,
   finalLeadM: 42,
-  zoneSec: [60, 300, 1800, 900, 65]
+  zoneSec: [60, 300, 1800, 900, 65],
+  avgCadence: 172
 };
 
 describe('run_record', function () {
@@ -39,6 +40,7 @@ describe('run_record', function () {
     expect(r.targetPace).toBe(300);
     expect(r.escaped).toBe(true); // 42 m clear at the end
     expect(r.hrZonesSec).toEqual([60, 300, 1800, 900, 65]);
+    expect(r.avgCadence).toBe(172);
     expect(Math.round(r.composure)).toBe(79);
   });
 

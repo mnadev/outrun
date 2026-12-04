@@ -19,7 +19,8 @@ static void put_u32(uint8_t *out, uint32_t value) {
 
 void run_summary_pack(uint8_t out[RUN_SUMMARY_LEN], const RunStats *stats,
                       const PaceData *pace, bool planned, bool plan_completed,
-                      uint8_t plan_index, const uint16_t *zone_sec) {
+                      uint8_t plan_index, const uint16_t *zone_sec,
+                      uint8_t avg_cadence) {
   out[0] = RUN_SUMMARY_VERSION;
   put_u32(out + 1, stats->elapsed_seconds);
   put_u32(out + 5, stats->distance_meters);
@@ -36,6 +37,7 @@ void run_summary_pack(uint8_t out[RUN_SUMMARY_LEN], const RunStats *stats,
   for (int i = 0; i < 5; i++) {
     put_u16(out + 18 + 2 * i, zone_sec ? zone_sec[i] : 0);
   }
+  out[28] = avg_cadence;
 }
 
 #endif

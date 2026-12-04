@@ -33,10 +33,10 @@ void test_packs_a_planned_run_byte_for_byte(void) {
   uint8_t out[RUN_SUMMARY_LEN];
   // 1:00 in Z1, 5:00 Z2, 30:00 Z3, 15:00 Z4, 1:05 Z5.
   const uint16_t zones[5] = {60, 300, 1800, 900, 65};
-  run_summary_pack(out, &s, &p, true, true, 2, zones);
+  run_summary_pack(out, &s, &p, true, true, 2, zones, 172);
   const uint8_t expected[RUN_SUMMARY_LEN] = {
-      2, 0x8D, 0x0E, 0, 0, 0x0A, 0x28, 0, 0, 0x2C, 0x01, 151, 2, 3, 0, 0x07, 2, 42,
-      0x3C, 0, 0x2C, 0x01, 0x08, 0x07, 0x84, 0x03, 0x41, 0};
+      3, 0x8D, 0x0E, 0, 0, 0x0A, 0x28, 0, 0, 0x2C, 0x01, 151, 2, 3, 0, 0x07, 2, 42,
+      0x3C, 0, 0x2C, 0x01, 0x08, 0x07, 0x84, 0x03, 0x41, 0, 172};
   TEST_ASSERT_EQUAL_UINT8_ARRAY(expected, out, RUN_SUMMARY_LEN);
 }
 
@@ -44,7 +44,7 @@ void test_quick_run_without_a_chase(void) {
   RunStats s = stats(600, 1500, 0);
   PaceData p = chase(false, 300, 0, KILLER_START_LEAD_M);
   uint8_t out[RUN_SUMMARY_LEN];
-  run_summary_pack(out, &s, &p, false, false, 7, NULL);
+  run_summary_pack(out, &s, &p, false, false, 7, NULL, 0);
   TEST_ASSERT_EQUAL_UINT8(0, out[9]); // never chased: no target
   TEST_ASSERT_EQUAL_UINT8(0, out[10]);
   TEST_ASSERT_EQUAL_UINT8(0, out[11]); // no heart rate
@@ -61,7 +61,7 @@ void test_large_values_and_saturation(void) {
   p.distance_from_killer = 0;
   uint8_t out[RUN_SUMMARY_LEN];
   const uint16_t zones[5] = {0, 0, 0, 0, UINT16_MAX};
-  run_summary_pack(out, &s, &p, false, false, 0, zones);
+  run_summary_pack(out, &s, &p, false, false, 0, zones, UINT8_MAX);
   TEST_ASSERT_EQUAL_HEX8(0x04, out[1]);
   TEST_ASSERT_EQUAL_HEX8(0x01, out[4]);
   TEST_ASSERT_EQUAL_HEX8(0xD0, out[5]);

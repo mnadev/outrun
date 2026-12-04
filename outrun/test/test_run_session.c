@@ -239,6 +239,101 @@ void test_a_new_run_starts_with_the_phone_gps_trusted(void) {
   TEST_ASSERT_EQUAL(PHONE_GPS_OK, run_session_phone_gps());
 }
 
+// --- The watch's pedometer ----------------------------------------------------
+
+static uint32_t s_day_steps;
+static uint32_t s_phone_m;
+
+// A second with a phone report (pace and distance) and the pedometer.
+static void report_second(uint32_t metres, uint32_t steps) {
+  s_phone_m += metres;
+  s_day_steps += steps;
+  mock_watch_set_steps(s_day_steps);
+  feed_phone(s_phone_m, 333);
+}
+
+// A second without the phone (a GPS gap), the pedometer still counting.
+static void gap_second(uint32_t steps) {
+  s_day_steps += steps;
+  mock_watch_set_steps(s_day_steps);
+  mock_watch_advance(1);
+  run_state_tick();
+  run_session_tick();
+}
+
+static void start_with_stride(void) {
+  s_day_steps = 5000;
+  s_phone_m = 0;
+  mock_watch_set_steps(s_day_steps);
+  run_session_prepare_quick();
+  run_session_start_quick();
+  for (int i = 0; i < 40; i++) {
+    report_second(3, 3); // 3 m a second in 3 steps: a 1 m stride
+  }
+}
+
+void test_steps_keep_the_distance_moving_through_a_gps_gap(void) {
+  start_with_stride();
+  uint32_t before = run_state_get_stats()->distance_meters;
+  for (int i = 0; i < 20; i++) {
+    gap_second(3);
+  }
+  TEST_ASSERT_EQUAL_UINT32(before + 60, run_state_get_stats()->distance_meters);
+  // The phone is back with the straight line across a bend (45 m): the
+  // steps' 60 m stand, and the run counts on from there.
+  report_second(45, 3);
+  uint32_t after = run_state_get_stats()->distance_meters;
+  TEST_ASSERT_EQUAL_UINT32(before + 60, after);
+  report_second(3, 3);
+  TEST_ASSERT_EQUAL_UINT32(after + 3, run_state_get_stats()->distance_meters);
+}
+
+void test_a_longer_straight_line_beats_the_steps(void) {
+  start_with_stride();
+  uint32_t before = run_state_get_stats()->distance_meters;
+  for (int i = 0; i < 10; i++) {
+    gap_second(2); // short steps: 20 m
+  }
+  report_second(35, 3); // the phone measured 35 m across the gap
+  TEST_ASSERT_EQUAL_UINT32(before + 35, run_state_get_stats()->distance_meters);
+}
+
+void test_no_stride_no_bridge(void) {
+  s_day_steps = 100;
+  mock_watch_set_steps(s_day_steps);
+  run_session_prepare_quick();
+  run_session_start_quick();
+  for (int i = 0; i < 10; i++) {
+    gap_second(3); // no GPS yet: nothing to calibrate a stride from
+  }
+  TEST_ASSERT_EQUAL_UINT32(0, run_state_get_stats()->distance_meters);
+}
+
+void test_a_running_cadence_keeps_the_run_going(void) {
+  start_with_stride();
+  // The phone's GPS thinks you stopped, but the watch counts 180 steps a
+  // minute: no auto-pause.
+  run_session_set_moving(false);
+  for (int i = 0; i < 10; i++) {
+    report_second(3, 3);
+  }
+  TEST_ASSERT_EQUAL(RUN_ACTIVE, run_state_get());
+  // Really stopped: the steps end, and the auto-pause follows.
+  for (int i = 0; i < 15; i++) {
+    report_second(0, 0);
+  }
+  TEST_ASSERT_EQUAL(RUN_PAUSED, run_state_get());
+}
+
+void test_the_record_carries_the_average_cadence(void) {
+  start_with_stride(); // 40 s at 3 steps a second
+  run_state_stop();
+  run_session_stop();
+  const uint8_t *summary = comm_stub_run_summary();
+  TEST_ASSERT_NOT_NULL(summary);
+  TEST_ASSERT_UINT8_WITHIN(5, 180, summary[28]);
+}
+
 void test_auto_pause_and_resume_buzz(void) {
   run_session_prepare_quick();
   run_session_start_quick();
@@ -474,6 +569,11 @@ int main(void) {
   RUN_TEST(test_a_phone_starting_before_a_run_is_told_nothing);
   RUN_TEST(test_phone_gps_silence_and_off);
   RUN_TEST(test_a_new_run_starts_with_the_phone_gps_trusted);
+  RUN_TEST(test_steps_keep_the_distance_moving_through_a_gps_gap);
+  RUN_TEST(test_a_longer_straight_line_beats_the_steps);
+  RUN_TEST(test_no_stride_no_bridge);
+  RUN_TEST(test_a_running_cadence_keeps_the_run_going);
+  RUN_TEST(test_the_record_carries_the_average_cadence);
   RUN_TEST(test_auto_pause_and_resume_buzz);
   RUN_TEST(test_isolated_blip_does_not_resume_run);
   RUN_TEST(test_pausing_during_auto_pause_holds_the_pause);

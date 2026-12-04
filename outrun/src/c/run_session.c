@@ -11,6 +11,7 @@
 #include "run_state.h"
 #include "run_summary.h"
 #include "settings.h"
+#include "steps.h"
 #include "watch_interface.h"
 
 // Auto-pause after this many consecutive stopped seconds (phone-reported).
@@ -26,6 +27,17 @@
 #define PHONE_GPS_SILENT_SEC 15
 static uint32_t s_phone_gps_sec;  // run time of the phone's last GPS word
 static uint8_t s_phone_gps_state; // its last GPS_STATE (0: a report)
+// The watch's pedometer: good GPS teaches the stride, a GPS gap spends it.
+// After this many seconds without a phone report the distance moves with the
+// steps (a report a second is normal).
+#define BRIDGE_AFTER_SEC 3
+static Steps s_steps;
+static uint32_t s_bridge_mm;     // steps' distance through the current GPS gap
+static uint32_t s_seen_pace_sec; // the last phone report the pedometer saw
+static uint32_t s_quiet_sec;     // run seconds since the phone last reported
+static uint32_t s_pending_steps; // steps since then
+static uint32_t s_cal_distance;  // run distance at the last report
+static bool s_cal_valid;
 #endif
 
 static SessionType s_session_type;
@@ -92,6 +104,17 @@ static void build_alert_input(AlertInput *input, int32_t current_pace) {
   }
 }
 
+#if !defined(PBL_PLATFORM_APLITE)
+// A start or resume: count steps from here on. A gap's bridged distance
+// stays until the phone's next report settles it.
+static void restart_steps(void) {
+  steps_rebase(&s_steps);
+  s_quiet_sec = 0;
+  s_pending_steps = 0;
+  s_cal_valid = false;
+}
+#endif
+
 // The phone keeps the target for the run it saves and judges (0 for a plan
 // step without one, so a recovery jog isn't judged against the last pace).
 static void send_target_to_phone(void) {
@@ -114,6 +137,9 @@ static void begin_run(void) {
 #if !defined(PBL_PLATFORM_APLITE)
   s_phone_gps_sec = 0;
   s_phone_gps_state = 0;
+  steps_reset(&s_steps);
+  s_bridge_mm = 0;
+  restart_steps();
 #endif
 }
 
@@ -191,9 +217,13 @@ void run_session_stop(void) {
 #if !defined(PBL_PLATFORM_APLITE)
   // The phone saves what the wrist showed; snapshot it before the reset.
   uint8_t summary[RUN_SUMMARY_LEN];
-  run_summary_pack(summary, run_state_get_stats(), pace_engine_get_data(),
+  const RunStats *stats = run_state_get_stats();
+  uint32_t cadence = stats->elapsed_seconds
+                         ? s_steps.total * 60 / stats->elapsed_seconds : 0;
+  run_summary_pack(summary, stats, pace_engine_get_data(),
                    s_session_type == SESSION_PLANNED, s_plan_progress.completed,
-                   s_plan_progress.plan_index, s_hr_stats.zone_sec);
+                   s_plan_progress.plan_index, s_hr_stats.zone_sec,
+                   cadence > UINT8_MAX ? UINT8_MAX : (uint8_t)cadence);
   comm_send_stop(summary);
 #else
   comm_send_stop(NULL);
@@ -225,6 +255,9 @@ void run_session_resume(void) {
   watch_heart_rate_start();
   run_session_reset_auto_pause(); // manual resume clears any auto-pause
   pace_engine_rebase();
+#if !defined(PBL_PLATFORM_APLITE)
+  restart_steps(); // steps taken while paused don't count
+#endif
   comm_send_command(CMD_RESUME);
   feedback_fire(HAPTIC_RUN_RESUMED);
 }
@@ -238,6 +271,9 @@ void run_session_set_moving(bool moving) {
   if (auto_pause_on_moving(&s_auto_pause, moving)) {
     run_state_resume();
     pace_engine_rebase();
+#if !defined(PBL_PLATFORM_APLITE)
+    restart_steps();
+#endif
     watch_heart_rate_start();
     feedback_fire(HAPTIC_RUN_RESUMED);
   }
@@ -259,6 +295,18 @@ void run_session_reset_auto_pause(void) {
 // (the credit gets paid back), a bigger drop re-anchors the offset so the
 // run carries on from where it was, and the restart gap costs nothing.
 void run_session_set_phone_distance(uint32_t phone_m) {
+#if !defined(PBL_PLATFORM_APLITE)
+  if (s_bridge_mm) {
+    // Back from a GPS gap: keep the longer of the steps' distance and the
+    // phone's straight line across it (both start where the gap began).
+    uint32_t bridge_m = s_bridge_mm / 1000;
+    uint32_t line_m = phone_m > s_phone_peak ? phone_m - s_phone_peak : 0;
+    if (bridge_m > line_m) {
+      s_phone_offset += bridge_m - line_m;
+    }
+    s_bridge_mm = 0;
+  }
+#endif
   // (A restart within PHONE_CLAWBACK_M of the peak, i.e. in a run's first
   // ~20 m, reads as a clawback: it holds briefly instead of rebasing.)
   if (phone_m < s_phone_peak && s_phone_peak - phone_m > PHONE_CLAWBACK_M) {
@@ -310,15 +358,55 @@ void run_session_phone_ready(void) {
   }
 }
 
+#if !defined(PBL_PLATFORM_APLITE)
+// Good GPS teaches the stride: the distance between two close phone reports
+// over the steps taken meanwhile. A GPS gap spends it, the distance moving
+// with every step since the last report, until the phone's distance comes
+// back (run_session_set_phone_distance keeps the longer of the two).
+static void track_steps(uint16_t stepped, uint32_t distance) {
+  const PaceData *pace = pace_engine_get_data();
+  bool reported = pace->has_pace && pace->last_pace_sec != s_seen_pace_sec;
+  s_seen_pace_sec = pace->last_pace_sec;
+  s_pending_steps += stepped;
+  if (reported) {
+    // After a gap the distance is a straight line: it teaches nothing.
+    if (s_cal_valid && s_quiet_sec <= BRIDGE_AFTER_SEC) {
+      steps_calibrate(&s_steps, (uint16_t)s_pending_steps, distance - s_cal_distance);
+    }
+    s_cal_distance = distance;
+    s_cal_valid = true;
+    s_pending_steps = 0;
+    s_quiet_sec = 0;
+    return;
+  }
+  if (++s_quiet_sec > BRIDGE_AFTER_SEC && s_steps.stride_mm) {
+    // As the gap opens, every step since the last report; then each second's.
+    s_bridge_mm += steps_mm(&s_steps, s_quiet_sec == BRIDGE_AFTER_SEC + 1
+                                          ? s_pending_steps : stepped);
+    run_state_set_distance(s_phone_offset + s_phone_peak + s_bridge_mm / 1000);
+  }
+}
+#endif
+
 void run_session_tick(void) {
   RunState state = run_state_get();
   if (state != RUN_ACTIVE) {
     return;
   }
 
+  bool moving = s_moving;
+#if !defined(PBL_PLATFORM_APLITE)
+  uint16_t stepped = steps_tick(&s_steps, watch_step_count());
+  // The watch's own pedometer: a running cadence is moving, whatever the
+  // phone's GPS makes of it.
+  if (steps_cadence(&s_steps) >= STEPS_RUNNING_SPM) {
+    moving = true;
+  }
+#endif
+
   // Auto-pause if the phone has reported the runner stopped for long enough.
   // No CMD_PAUSE is sent: the phone keeps GPS on so it can report the resume.
-  if (auto_pause_tick(&s_auto_pause, s_moving, AUTO_PAUSE_STOPPED_SEC)) {
+  if (auto_pause_tick(&s_auto_pause, moving, AUTO_PAUSE_STOPPED_SEC)) {
     run_state_pause();
     watch_heart_rate_stop();
     feedback_fire(HAPTIC_RUN_PAUSED);
@@ -369,6 +457,9 @@ void run_session_tick(void) {
   }
 
   bool fresh = pace_engine_is_fresh(now);
+#if !defined(PBL_PLATFORM_APLITE)
+  track_steps(stepped, stats->distance_meters);
+#endif
   AlertInput input;
   // Alerts and state follow the smoothed pace; the hero keeps the raw pace.
   build_alert_input(&input, fresh ? pace_engine_smoothed_pace() : 0);

@@ -38,6 +38,12 @@ static void pebble_heart_rate_start(void) { hr_monitor_start(); }
 
 static void pebble_heart_rate_stop(void) { hr_monitor_stop(); }
 
+#if defined(PBL_HEALTH)
+static uint32_t pebble_step_count(void) {
+  return (uint32_t)health_service_sum_today(HealthMetricStepCount);
+}
+#endif
+
 static const WatchInterface PEBBLE_WATCH = {
     .play = pebble_play,
     .cancel = pebble_cancel,
@@ -46,6 +52,9 @@ static const WatchInterface PEBBLE_WATCH = {
     .heart_rate_available = pebble_heart_rate_available,
     .heart_rate_start = pebble_heart_rate_start,
     .heart_rate_stop = pebble_heart_rate_stop,
+#if defined(PBL_HEALTH)
+    .step_count = pebble_step_count,
+#endif
 };
 
 void pebble_watch_install(void) { watch_set(&PEBBLE_WATCH); }

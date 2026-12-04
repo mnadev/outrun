@@ -18,9 +18,10 @@ FEEDBACK_SRC = ../src/c/feedback.c
 HR_STATS_SRC = ../src/c/hr_stats.c
 SETTINGS_SRC = ../src/c/settings.c
 AUTO_PAUSE_SRC = ../src/c/auto_pause.c
-RUN_SESSION_SRC = ../src/c/run_session.c ../src/c/run_summary.c
+RUN_SESSION_SRC = ../src/c/run_session.c ../src/c/run_summary.c ../src/c/steps.c
 RUN_SUMMARY_SRC = ../src/c/run_summary.c
 READINESS_SRC = ../src/c/readiness.c
+STEPS_SRC = ../src/c/steps.c
 MOCK_WATCH_SRC = support/mock_watch.c
 PERSIST_STUB_SRC = support/persist_stub.c
 COMM_STUB_SRC = support/comm_stub.c
@@ -44,12 +45,13 @@ TEST_SCENARIOS = test_scenarios_runner
 TEST_RUN_SUMMARY = test_run_summary_runner
 TEST_COMM = test_comm_runner
 TEST_READINESS = test_readiness_runner
+TEST_STEPS = test_steps_runner
 
 .PHONY: all test clean
 
 all: test
 
-test: $(TEST_PACE_ENGINE) $(TEST_RUN_STATE) $(TEST_FEATURES) $(TEST_ALERT_ENGINE) $(TEST_HR_FILTER) $(TEST_PLAN) $(TEST_HAPTIC_PATTERNS) $(TEST_FEEDBACK) $(TEST_HR_STATS) $(TEST_SETTINGS) $(TEST_AUTO_PAUSE) $(TEST_RUN_SESSION) $(TEST_SCENARIOS) $(TEST_RUN_SUMMARY) $(TEST_COMM) $(TEST_READINESS)
+test: $(TEST_PACE_ENGINE) $(TEST_RUN_STATE) $(TEST_FEATURES) $(TEST_ALERT_ENGINE) $(TEST_HR_FILTER) $(TEST_PLAN) $(TEST_HAPTIC_PATTERNS) $(TEST_FEEDBACK) $(TEST_HR_STATS) $(TEST_SETTINGS) $(TEST_AUTO_PAUSE) $(TEST_RUN_SESSION) $(TEST_SCENARIOS) $(TEST_RUN_SUMMARY) $(TEST_COMM) $(TEST_READINESS) $(TEST_STEPS)
 	@echo "========================================="
 	@echo "Running Pace Engine Tests..."
 	@echo "========================================="
@@ -131,6 +133,11 @@ test: $(TEST_PACE_ENGINE) $(TEST_RUN_STATE) $(TEST_FEATURES) $(TEST_ALERT_ENGINE
 	@./$(TEST_READINESS)
 	@echo ""
 	@echo "========================================="
+	@echo "Running Steps Tests..."
+	@echo "========================================="
+	@./$(TEST_STEPS)
+	@echo ""
+	@echo "========================================="
 	@echo "All tests complete!"
 	@echo "========================================="
 
@@ -182,6 +189,9 @@ $(TEST_COMM): test_comm.c $(COMM_SRC) $(FEATURES_SRC) $(RUN_SESSION_SRC) $(AUTO_
 $(TEST_READINESS): test_readiness.c $(READINESS_SRC) $(PERSIST_STUB_SRC) $(UNITY_SRC)
 	$(CC) $(CFLAGS) -o $@ $^
 
+$(TEST_STEPS): test_steps.c $(STEPS_SRC) $(UNITY_SRC)
+	$(CC) $(CFLAGS) -o $@ $^
+
 clean:
-	rm -f $(TEST_PACE_ENGINE) $(TEST_RUN_STATE) $(TEST_FEATURES) $(TEST_ALERT_ENGINE) $(TEST_HR_FILTER) $(TEST_PLAN) $(TEST_HAPTIC_PATTERNS) $(TEST_FEEDBACK) $(TEST_HR_STATS) $(TEST_SETTINGS) $(TEST_AUTO_PAUSE) $(TEST_RUN_SESSION) $(TEST_SCENARIOS) $(TEST_RUN_SUMMARY) $(TEST_COMM) $(TEST_READINESS)
+	rm -f $(TEST_PACE_ENGINE) $(TEST_RUN_STATE) $(TEST_FEATURES) $(TEST_ALERT_ENGINE) $(TEST_HR_FILTER) $(TEST_PLAN) $(TEST_HAPTIC_PATTERNS) $(TEST_FEEDBACK) $(TEST_HR_STATS) $(TEST_SETTINGS) $(TEST_AUTO_PAUSE) $(TEST_RUN_SESSION) $(TEST_SCENARIOS) $(TEST_RUN_SUMMARY) $(TEST_COMM) $(TEST_READINESS) $(TEST_STEPS)
 	rm -rf *.dSYM

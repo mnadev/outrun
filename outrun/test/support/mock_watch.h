@@ -24,6 +24,8 @@ void mock_watch_advance(uint32_t seconds);
 
 /** Set the heart rate the mock reports. */
 void mock_watch_set_hr(uint8_t bpm, bool available);
+/** The pedometer's count for the day (watch_step_count). */
+void mock_watch_set_steps(uint32_t day_steps);
 
 /** Inspection helpers. */
 uint32_t mock_watch_play_count(void);

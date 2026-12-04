@@ -25,8 +25,9 @@ var MessageKeys = {
 // The watch's record of the run, sent with STOP (run_summary.c). Little-endian;
 // later versions only append, so unknown trailing bytes are ignored.
 var RUN_SUMMARY_MIN_BYTES = 18;
-// v2 appends seconds in heart-rate zones Z1..Z5.
+// v2 appends seconds in heart-rate zones Z1..Z5, v3 the average cadence.
 var RUN_SUMMARY_V2_BYTES = 28;
+var RUN_SUMMARY_V3_BYTES = 29;
 
 function u16(b, i) {
   return b[i] | (b[i + 1] << 8);
@@ -63,7 +64,9 @@ function parseRunSummary(bytes) {
     finalLeadM: bytes[17],
     zoneSec: bytes[0] >= 2 && bytes.length >= RUN_SUMMARY_V2_BYTES
       ? [u16(bytes, 18), u16(bytes, 20), u16(bytes, 22), u16(bytes, 24), u16(bytes, 26)]
-      : null
+      : null,
+    avgCadence: bytes[0] >= 3 && bytes.length >= RUN_SUMMARY_V3_BYTES && bytes[28] > 0
+      ? bytes[28] : null
   };
 }
 

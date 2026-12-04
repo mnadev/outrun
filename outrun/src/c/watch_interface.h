@@ -34,6 +34,10 @@ typedef struct {
   // Begin / end heart-rate sampling (sensor power management).
   void (*heart_rate_start)(void);
   void (*heart_rate_stop)(void);
+#if !defined(PBL_PLATFORM_APLITE)
+  // Steps today from the watch's pedometer (Pebble Health), 0 without one.
+  uint32_t (*step_count)(void);
+#endif
 } WatchInterface;
 
 /** Inject the active platform implementation (call once at startup). */
@@ -48,3 +52,6 @@ uint8_t watch_heart_rate(void);
 bool watch_heart_rate_available(void);
 void watch_heart_rate_start(void);
 void watch_heart_rate_stop(void);
+#if !defined(PBL_PLATFORM_APLITE)
+uint32_t watch_step_count(void);
+#endif

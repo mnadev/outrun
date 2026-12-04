@@ -131,7 +131,8 @@ describe('stop while paused', function () {
       planCompleted: true,
       planIndex: 2,
       finalLeadM: 42,
-      zoneSec: null
+      zoneSec: null,
+      avgCadence: null
     });
   });
 
@@ -142,6 +143,15 @@ describe('stop while paused', function () {
     var s = WatchCommands.parseRunSummary(v2);
     expect(s.zoneSec).toEqual([60, 300, 1800, 900, 65]);
     expect(s.elapsedSec).toBe(3725);
+  });
+
+  test('a v3 summary adds the average cadence', function () {
+    var v3 = SUMMARY.slice();
+    v3[0] = 3;
+    v3.push(0x3C, 0, 0x2C, 0x01, 0x08, 0x07, 0x84, 0x03, 0x41, 0, 172);
+    var s = WatchCommands.parseRunSummary(v3);
+    expect(s.avgCadence).toBe(172);
+    expect(s.zoneSec[2]).toBe(1800);
   });
 
   test('a v2 summary cut short has no zones but the rest stands', function () {

@@ -8,6 +8,7 @@
 
 static uint32_t s_now;
 static uint8_t s_hr;
+static uint32_t s_steps;
 static bool s_hr_available;
 static uint32_t s_play_count;
 static uint32_t s_cancel_count;
@@ -28,6 +29,7 @@ static void mock_cancel(void) { s_cancel_count++; }
 static uint32_t mock_now(void) { return s_now; }
 
 static uint8_t mock_hr(void) { return s_hr; }
+static uint32_t mock_steps(void) { return s_steps; }
 
 static bool mock_hr_available(void) { return s_hr_available; }
 
@@ -43,6 +45,7 @@ static const WatchInterface MOCK_WATCH = {
     .heart_rate_available = mock_hr_available,
     .heart_rate_start = mock_hr_start,
     .heart_rate_stop = mock_hr_stop,
+    .step_count = mock_steps,
 };
 
 void mock_watch_install(void) { watch_set(&MOCK_WATCH); }
@@ -50,6 +53,7 @@ void mock_watch_install(void) { watch_set(&MOCK_WATCH); }
 void mock_watch_reset(void) {
   s_now = 0;
   s_hr = 0;
+  s_steps = 0;
   s_hr_available = false;
   s_play_count = 0;
   s_cancel_count = 0;
@@ -57,6 +61,8 @@ void mock_watch_reset(void) {
 }
 
 void mock_watch_advance(uint32_t seconds) { s_now += seconds; }
+
+void mock_watch_set_steps(uint32_t day_steps) { s_steps = day_steps; }
 
 void mock_watch_set_hr(uint8_t bpm, bool available) {
   s_hr = bpm;

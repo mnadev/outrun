@@ -18,8 +18,8 @@
 #include "pace_engine.h"
 #include "run_state.h"
 
-#define RUN_SUMMARY_VERSION 2
-#define RUN_SUMMARY_LEN 28
+#define RUN_SUMMARY_VERSION 3
+#define RUN_SUMMARY_LEN 29
 #define RUN_SUMMARY_NO_PLAN 0xFF
 
 /**
@@ -31,7 +31,9 @@
  *   (the wrist's verdict: escaped when > 0)
  * v2 appends: [18-27] seconds in heart-rate zones Z1..Z5, u16 each.
  * zone_sec may be NULL (no heart rate): zeros.
+ * v3 appends: [28] average cadence, steps a minute (0 = no pedometer).
  */
 void run_summary_pack(uint8_t out[RUN_SUMMARY_LEN], const RunStats *stats,
                       const PaceData *pace, bool planned, bool plan_completed,
-                      uint8_t plan_index, const uint16_t *zone_sec);
+                      uint8_t plan_index, const uint16_t *zone_sec,
+                      uint8_t avg_cadence);
