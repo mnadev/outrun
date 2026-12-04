@@ -46,7 +46,7 @@ static void adjust(int dir) {
 }
 
 static void layer_update(Layer *layer, GContext *ctx) {
-  char mm[4];
+  char mm[12]; // any int, though the picker clamps to two digits
   char ss[4];
   snprintf(mm, sizeof(mm), "%d", (int)(s_total / 60));
   snprintf(ss, sizeof(ss), "%02d", (int)(s_total % 60));

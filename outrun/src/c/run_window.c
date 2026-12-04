@@ -62,7 +62,7 @@ static AppTimer *s_pulse_timer;
 static bool s_pulse_dim; // in the pulse's dark half
 
 static bool s_rival_active;
-static char s_rival_buffer[40];
+static char s_rival_buffer[32]; // as long as the info line it shows in
 
 typedef struct {
   GRect top;   // elapsed + distance
@@ -211,7 +211,7 @@ static void format_remaining(char *buffer, size_t size, const PlanSegment *seg,
 static void draw_top(GContext *ctx, const RunLayout *l, const char *left,
                      const char *right, GColor color) {
   if (UI_ROUND) {
-    char both[32];
+    char both[48]; // room for both callers' longest strings
     if (right && right[0]) {
       snprintf(both, sizeof(both), "%s  %s", left, right);
     } else {
