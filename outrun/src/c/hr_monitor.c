@@ -14,6 +14,8 @@
 #include <pebble.h>
 #include <time.h>
 #include "hr_filter.h"
+#include "readiness.h"
+#include "run_window.h"
 
 static bool s_available;
 // Phone-supplied HR override: when the companion sends HEART_RATE it is injected
@@ -30,6 +32,16 @@ static HrFilter s_filter;
 static void hr_handler(HealthEventType event, void *context) {
   HealthValue bpm;
   (void)context;
+  if (event == HealthEventHRVUpdate) {
+    uint16_t ppi = health_service_peek_hrv_ppi_ms();
+    if (ppi > 0) {
+      if (readiness_add_ppi(ppi)) {
+        hr_monitor_hrv_stop(); // the reading is complete
+      }
+      run_window_update();
+    }
+    return;
+  }
   if (event != HealthEventHeartRateUpdate) {
     return;
   }
@@ -75,6 +87,14 @@ void hr_monitor_stop(void) {
 }
 
 bool hr_monitor_is_available(void) { return s_available || s_phone_hr_active; }
+
+bool hr_monitor_hrv_start(void) {
+  return s_available && health_service_set_hrv_sample_period(1);
+}
+
+// (Watches without the sensor get the SDK's no-op macros, so the result is
+// ignored explicitly.)
+void hr_monitor_hrv_stop(void) { (void)health_service_set_hrv_sample_period(0); }
 
 uint8_t hr_monitor_get_bpm(void) {
   if (s_phone_hr_active && s_phone_bpm > 0) {

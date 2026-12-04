@@ -20,6 +20,7 @@ SETTINGS_SRC = ../src/c/settings.c
 AUTO_PAUSE_SRC = ../src/c/auto_pause.c
 RUN_SESSION_SRC = ../src/c/run_session.c ../src/c/run_summary.c
 RUN_SUMMARY_SRC = ../src/c/run_summary.c
+READINESS_SRC = ../src/c/readiness.c
 MOCK_WATCH_SRC = support/mock_watch.c
 PERSIST_STUB_SRC = support/persist_stub.c
 COMM_STUB_SRC = support/comm_stub.c
@@ -42,12 +43,13 @@ TEST_RUN_SESSION = test_run_session_runner
 TEST_SCENARIOS = test_scenarios_runner
 TEST_RUN_SUMMARY = test_run_summary_runner
 TEST_COMM = test_comm_runner
+TEST_READINESS = test_readiness_runner
 
 .PHONY: all test clean
 
 all: test
 
-test: $(TEST_PACE_ENGINE) $(TEST_RUN_STATE) $(TEST_FEATURES) $(TEST_ALERT_ENGINE) $(TEST_HR_FILTER) $(TEST_PLAN) $(TEST_HAPTIC_PATTERNS) $(TEST_FEEDBACK) $(TEST_HR_STATS) $(TEST_SETTINGS) $(TEST_AUTO_PAUSE) $(TEST_RUN_SESSION) $(TEST_SCENARIOS) $(TEST_RUN_SUMMARY) $(TEST_COMM)
+test: $(TEST_PACE_ENGINE) $(TEST_RUN_STATE) $(TEST_FEATURES) $(TEST_ALERT_ENGINE) $(TEST_HR_FILTER) $(TEST_PLAN) $(TEST_HAPTIC_PATTERNS) $(TEST_FEEDBACK) $(TEST_HR_STATS) $(TEST_SETTINGS) $(TEST_AUTO_PAUSE) $(TEST_RUN_SESSION) $(TEST_SCENARIOS) $(TEST_RUN_SUMMARY) $(TEST_COMM) $(TEST_READINESS)
 	@echo "========================================="
 	@echo "Running Pace Engine Tests..."
 	@echo "========================================="
@@ -124,6 +126,11 @@ test: $(TEST_PACE_ENGINE) $(TEST_RUN_STATE) $(TEST_FEATURES) $(TEST_ALERT_ENGINE
 	@./$(TEST_COMM)
 	@echo ""
 	@echo "========================================="
+	@echo "Running Readiness Tests..."
+	@echo "========================================="
+	@./$(TEST_READINESS)
+	@echo ""
+	@echo "========================================="
 	@echo "All tests complete!"
 	@echo "========================================="
 
@@ -172,6 +179,9 @@ $(TEST_RUN_SUMMARY): test_run_summary.c $(RUN_SUMMARY_SRC) $(UNITY_SRC)
 $(TEST_COMM): test_comm.c $(COMM_SRC) $(FEATURES_SRC) $(RUN_SESSION_SRC) $(AUTO_PAUSE_SRC) $(PACE_ENGINE_SRC) $(RUN_STATE_SRC) $(ALERT_ENGINE_SRC) $(PLAN_SRC) $(HR_STATS_SRC) $(SETTINGS_SRC) $(FEEDBACK_SRC) $(HAPTIC_PATTERNS_SRC) $(WATCH_SRC) $(MOCK_WATCH_SRC) $(PERSIST_STUB_SRC) $(UNITY_SRC)
 	$(CC) $(CFLAGS) -Wno-unused-parameter -o $@ $^ # SDK callback signatures
 
+$(TEST_READINESS): test_readiness.c $(READINESS_SRC) $(PERSIST_STUB_SRC) $(UNITY_SRC)
+	$(CC) $(CFLAGS) -o $@ $^
+
 clean:
-	rm -f $(TEST_PACE_ENGINE) $(TEST_RUN_STATE) $(TEST_FEATURES) $(TEST_ALERT_ENGINE) $(TEST_HR_FILTER) $(TEST_PLAN) $(TEST_HAPTIC_PATTERNS) $(TEST_FEEDBACK) $(TEST_HR_STATS) $(TEST_SETTINGS) $(TEST_AUTO_PAUSE) $(TEST_RUN_SESSION) $(TEST_SCENARIOS) $(TEST_RUN_SUMMARY) $(TEST_COMM)
+	rm -f $(TEST_PACE_ENGINE) $(TEST_RUN_STATE) $(TEST_FEATURES) $(TEST_ALERT_ENGINE) $(TEST_HR_FILTER) $(TEST_PLAN) $(TEST_HAPTIC_PATTERNS) $(TEST_FEEDBACK) $(TEST_HR_STATS) $(TEST_SETTINGS) $(TEST_AUTO_PAUSE) $(TEST_RUN_SESSION) $(TEST_SCENARIOS) $(TEST_RUN_SUMMARY) $(TEST_COMM) $(TEST_READINESS)
 	rm -rf *.dSYM

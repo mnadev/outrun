@@ -16,7 +16,9 @@
 #include "haptic_feedback.h"
 #include "pace_engine.h"
 #include "plan.h"
+#include "hr_monitor.h"
 #include "hr_stats.h"
+#include "readiness.h"
 #include "run_session.h"
 #include "run_state.h"
 #include "settings.h"
@@ -552,7 +554,45 @@ static void step_text(char *buffer, size_t size, const PlanSegment *seg,
   snprintf(buffer, size, "%s %s", plan_segment_label_caps(seg->label), left);
 }
 
-// Ready: who's hunting you, the pace to hold, and the head start.
+#if defined(PBL_HEALTH)
+// The ready screen's HRV check (readiness.h): beats are timed while you get
+// ready, where the watch can (Pebble Time 2).
+static void begin_hrv_check(void) {
+  if (hr_monitor_hrv_start()) {
+    readiness_begin();
+  }
+}
+
+static void end_hrv_check(void) {
+  readiness_end();
+  hr_monitor_hrv_stop();
+}
+
+// The check's line, brief for a corner. Nothing until the sensor has sent a
+// beat: a watch without HRV, or one worn loose, says nothing.
+static bool hrv_text(char *buffer, size_t size, bool brief, GColor *color) {
+  if (readiness_state() == READINESS_OFF || readiness_beats() == 0) {
+    return false;
+  }
+  uint16_t rmssd = readiness_rmssd();
+  uint16_t usual = readiness_usual();
+  *color = ui_dim();
+  if (rmssd == 0) {
+    snprintf(buffer, size, "%s", brief ? "HRV..." : "READING HRV...");
+  } else if (brief || usual == 0) {
+    snprintf(buffer, size, "HRV %u", rmssd);
+    *color = GColorWhite;
+  } else {
+    snprintf(buffer, size, "HRV %u · USUAL %u", rmssd, usual);
+    // Well under your usual: a hint to take it easy today.
+    *color = readiness_low() ? BAND_WARN : GColorWhite;
+  }
+  return true;
+}
+#endif
+
+// Ready: who's hunting you, the pace to hold, and the head start (or, where
+// the watch measures it, how your heart-rate variability compares).
 static void compose_ready(const RunView *v, RunFrame *f) {
   snprintf(f->top_left, sizeof(f->top_left), "%s", v->theme->stalker_name);
   f->top_color = ui_accent();
@@ -570,6 +610,9 @@ static void compose_ready(const RunView *v, RunFrame *f) {
 #else
     snprintf(f->info, sizeof(f->info), "UP/DOWN to adjust");
 #endif
+#if defined(PBL_HEALTH)
+    hrv_text(f->info, sizeof(f->info), false, &f->info_color);
+#endif
     return;
   }
   if (v->chasing) {
@@ -581,6 +624,11 @@ static void compose_ready(const RunView *v, RunFrame *f) {
   if (v->segment) {
     step_text(f->info, sizeof(f->info), v->segment, v->segment->end_value);
   }
+#if defined(PBL_HEALTH)
+  // The step stays on the info line; the check takes the free corner.
+  GColor unused;
+  hrv_text(f->top_right, sizeof(f->top_right), true, &unused);
+#endif
 }
 
 // Live: time and distance, your pace (or heart rate on a heart-rate step),
@@ -970,6 +1018,9 @@ static void tick_handler(struct tm *tick_time, TimeUnits units_changed) {
 }
 
 static void start_run(void) {
+#if defined(PBL_HEALTH)
+  end_hrv_check();
+#endif
   bool started = run_session_get_type() == SESSION_PLANNED
                      ? run_session_start_planned(run_session_pending_plan_index())
                      : run_session_start_quick();
@@ -1107,6 +1158,9 @@ static void window_load(Window *window) {
 }
 
 static void window_unload(Window *window) {
+#if defined(PBL_HEALTH)
+  end_hrv_check();
+#endif
   unsubscribe_tick();
   haptic_stop_heartbeat();
   s_hb_mode = HB_OFF;
@@ -1142,6 +1196,9 @@ void run_window_push_quick(void) {
   run_session_prepare_quick();
   s_plan_name[0] = '\0';
   push_window();
+#if defined(PBL_HEALTH)
+  begin_hrv_check();
+#endif
 }
 
 void run_window_push_planned(uint8_t plan_index) {
@@ -1149,4 +1206,7 @@ void run_window_push_planned(uint8_t plan_index) {
   const RunPlan *plan = plan_store_get(plan_index);
   snprintf(s_plan_name, sizeof(s_plan_name), "%s", plan ? plan->name : "Plan");
   push_window();
+#if defined(PBL_HEALTH)
+  begin_hrv_check();
+#endif
 }
