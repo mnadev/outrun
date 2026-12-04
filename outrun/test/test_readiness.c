@@ -54,6 +54,27 @@ void test_artifacts_are_skipped(void) {
   TEST_ASSERT_EQUAL_UINT16(40, readiness_rmssd()); // only the clean beats
 }
 
+void test_the_beat_after_an_artifact_starts_afresh(void) {
+  readiness_begin();
+  readiness_add_ppi(800);
+  readiness_add_ppi(980); // over a fifth above the last: an artifact
+  readiness_add_ppi(800); // within a fifth of the artifact, but no pair for it
+  TEST_ASSERT_EQUAL_UINT16(0, readiness_beats());
+  readiness_add_ppi(810);
+  TEST_ASSERT_EQUAL_UINT16(1, readiness_beats());
+}
+
+void test_a_usual_no_reading_could_reach_is_dropped(void) {
+  uint16_t junk = 0xFFFF;
+  persist_stub_write_raw(READINESS_PERSIST_KEY, &junk, sizeof(junk));
+  readiness_begin();
+  TEST_ASSERT_EQUAL_UINT16(0, readiness_usual());
+  feed(READINESS_BEATS + 1, 800, 830);
+  TEST_ASSERT_FALSE(readiness_low()); // nothing to call it low against
+  readiness_begin();
+  TEST_ASSERT_EQUAL_UINT16(30, readiness_usual()); // a new usual
+}
+
 void test_ending_early_keeps_a_long_enough_reading(void) {
   readiness_begin();
   feed(READINESS_MIN_BEATS + 1, 800, 850);
@@ -87,5 +108,7 @@ int main(void) {
   RUN_TEST(test_ending_early_keeps_a_long_enough_reading);
   RUN_TEST(test_ending_too_early_keeps_nothing);
   RUN_TEST(test_beats_after_the_reading_change_nothing);
+  RUN_TEST(test_the_beat_after_an_artifact_starts_afresh);
+  RUN_TEST(test_a_usual_no_reading_could_reach_is_dropped);
   return UNITY_END();
 }

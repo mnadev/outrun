@@ -136,6 +136,29 @@ void test_v2_blob_keeps_its_settings_and_gains_max_hr(void) {
   TEST_ASSERT_EQUAL_UINT8(DEFAULT_MAX_HR, settings_get()->max_hr);
 }
 
+void test_unknown_units_fall_back_to_km(void) {
+  // A blob of the right size, magic and version whose units mean nothing.
+  struct {
+    uint16_t magic;
+    uint16_t version;
+    AppSettings settings;
+  } v3;
+  memset(&v3, 0, sizeof(v3));
+  v3.magic = 0x4F55;
+  v3.version = 3;
+  v3.settings.units = (DistanceUnits)2;
+  v3.settings.target_pace_sec_per_km = 360;
+  v3.settings.hr_zone_lo = 130;
+  v3.settings.hr_zone_hi = 160;
+  v3.settings.max_hr = 180;
+  persist_stub_write_raw(SETTINGS_PERSIST_KEY, &v3, sizeof(v3));
+
+  settings_init();
+  TEST_ASSERT_EQUAL_INT(UNITS_KM, settings_get()->units);
+  TEST_ASSERT_EQUAL_INT32(360, settings_get()->target_pace_sec_per_km); // the rest stands
+  TEST_ASSERT_EQUAL_UINT8(180, settings_get()->max_hr);
+}
+
 // --- HR-zone clamping ------------------------------------------------------
 
 void test_hr_zone_preserves_width_at_high_clamp(void) {
@@ -265,6 +288,7 @@ int main(void) {
   RUN_TEST(test_max_hr_round_trip_and_clamp);
   RUN_TEST(test_max_hr_fits_in_what_was_padding);
   RUN_TEST(test_v2_blob_keeps_its_settings_and_gains_max_hr);
+  RUN_TEST(test_unknown_units_fall_back_to_km);
   RUN_TEST(test_hr_zone_preserves_width_at_high_clamp);
   RUN_TEST(test_hr_zone_preserves_width_at_low_clamp);
   RUN_TEST(test_hr_zone_rejects_inverted_band);

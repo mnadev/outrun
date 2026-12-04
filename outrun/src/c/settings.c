@@ -67,6 +67,10 @@ void settings_init(void) {
     s_settings.accent = ACCENT_THEME;
   }
 
+  if (s_settings.units != UNITS_KM && s_settings.units != UNITS_MI) {
+    s_settings.units = UNITS_KM;
+  }
+
   if (s_settings.max_hr < MAX_HR_MIN || s_settings.max_hr > MAX_HR_MAX) {
     s_settings.max_hr = DEFAULT_MAX_HR;
   }

@@ -15,6 +15,10 @@ static uint32_t s_sum_sq;   // their squares, ms^2 (60 x 2000^2 fits)
 static uint16_t s_usual;    // persisted running average, 0 = none yet
 static uint16_t s_baseline; // the usual when this check began: compared against
 
+// No reading gets above this: a difference over a fifth of the last beat is
+// an artifact, and no beat is longer than READINESS_PPI_MAX_MS.
+#define RMSSD_MAX (READINESS_PPI_MAX_MS / 5)
+
 static uint16_t isqrt(uint32_t n) {
   uint32_t root = 0;
   uint32_t bit = 1UL << 30;
@@ -37,8 +41,10 @@ static void load_usual(void) {
   s_usual = 0;
   if (persist_exists(READINESS_PERSIST_KEY)) {
     uint16_t stored;
+    // Anything above RMSSD_MAX is no usual of ours: start a new one.
     if (persist_read_data(READINESS_PERSIST_KEY, &stored, sizeof(stored)) ==
-        (int)sizeof(stored)) {
+            (int)sizeof(stored) &&
+        stored <= RMSSD_MAX) {
       s_usual = stored;
     }
   }
@@ -78,7 +84,10 @@ bool readiness_add_ppi(uint16_t ppi_ms) {
   }
   uint32_t diff = ppi_ms > last ? ppi_ms - last : last - ppi_ms;
   if (diff * 5 > last) {
-    return false; // a missed or extra beat, not variability
+    // A missed or extra beat, not variability: the next good beat starts
+    // afresh too, or its difference from this one would count.
+    s_last_ppi = 0;
+    return false;
   }
   s_sum_sq += diff * diff;
   if (++s_diffs >= READINESS_BEATS) {
