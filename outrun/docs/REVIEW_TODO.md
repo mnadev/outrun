@@ -2,6 +2,65 @@
 
 Remaining findings from the adversarial review, prioritized.
 
+## GPS, pace and heart rate (2026-12-02 to 12-04)
+
+Five phases, each reviewed and committed on `main`:
+
+- **Inputs** (`2f55bf4`, `066f6f3`): fixes without timestamps (the Pebble
+  app sends none) and invalid fixes handled; heart rate read raw through a
+  median-of-3 filter that expires after 60 s; alert counters saturate;
+  elapsed time can't be corrupted by a clock change.
+- **Accuracy as tests** (`6cd12c9`): a seeded GPS simulator drives the real
+  phone code (open sky, city, with and without the chip's speed, stops,
+  walks, intervals, dropouts), and per-second scenarios drive the real watch
+  session.
+- **Decisions** (`88e68aa`, `5611f66`): the chase works on distance; alerts
+  on a smoothed pace with hysteresis; auto-pause needs two moving reports;
+  "moving" has hysteresis on the phone; outlier gate and re-anchor.
+  Measured over 10 seeds (5 more held out), before -> after: positions-only
+  pace bias 8-9 -> ~3 s/km; standing still 27-42 -> 0-3 m (open sky) and
+  650-800 -> 12-26 m (city); a multipath jump after a dropout 124-134 ->
+  3-8 m; a runner 9 s/km slow is now caught (~3.3 km); city noise 3 -> at
+  most 1 buzz; stops seen in 1-2 s with chip speed.
+- **Sync** (`2b5e75f`): the watch's run record (key 17) is what the phone
+  saves, with the whole track (it used to save the last 5 fixes); plan sync
+  with retries and a watch request; ghost store capped and guarded; phone
+  status bands ("NO PHONE", "PHONE GPS OFF", "CHECK PHONE"); a phone app
+  restarted mid-run carries on without losing distance; multi-step plan
+  jumps. comm.c has host tests, and protocol.test.js checks the key tables.
+- **Heart rate and steps** (`8f3518d`, `21bfc35`, `8ecc973`, `fc30662`,
+  `8fd011d`, `8c59614`): SDK 4.44 (GCC 14); zones Z1-Z5 from a max heart
+  rate with time in zone; the ready screen's HRV check; the watch's
+  pedometer (stride, GPS-gap distance, cadence for auto-pause). PebbleOS
+  counts steps in 5 s epochs, so the cadence covers one batch (a real stop
+  pauses within 9 s) and the stride is learned from batch to batch (a
+  run's first stretch had read up to 25% short). Its review also kept a
+  clawback from teaching the stride, a jump in the day's step count from
+  counting as steps, and a corrupt stored HRV usual or units setting from
+  loading.
+- **aplite** stays above its 450-byte floor at every commit: its lowest free
+  heap in use went 512 -> 960 bytes (dead code removed, heart-rate code
+  compiled out, and GCC 14's smaller code).
+
+Open from this work:
+
+- **On-device checks.** The emulator has no HRV sensor, no pedometer steps
+  and no real GPS: the HRV check (Time 2, Pebble 2 Duo), the step bridging and
+  cadence, and the positions-only rules (tuned on one simulated 1 km loop)
+  need a real run before they're trusted.
+- **iOS background GPS.** The Pebble app has only When-In-Use location, so a
+  locked iPhone stops tracking; Outrun now says "CHECK PHONE", but the fix
+  belongs to the Pebble app (a background location mode).
+- **Phone-sent heart rate** never expires (only the emulator's simulator
+  sends it).
+- **Declined in review:** re-targeting across a GPS gap (either rate is
+  equally wrong on average); judging a gap's chase on the phone's straight
+  line instead of the steps' distance (the chase judges the distance the
+  runner sees, and the line runs short on bends).
+- **SDK 4.44's linker** prints an RWX-segment notice per platform (Pebble apps
+  run from RAM). Silencing it needs a flag SDK 4.9.77's linker rejects.
+- **"gabbro"**, the platform new in SDK 4.44, isn't targeted yet.
+
 ## Logo and look (2026-12-02)
 
 New logo, launcher icon and app-store art (`brand/`), and every screen
@@ -164,8 +223,9 @@ every emulator takes VNC display :1, so run one platform at a time.
 ## Remaining — intentionally deferred
 
 1. **P3: hand-numbered `KEY_*` duplicates `messageKeys`/`Keys`/`MessageKeys`.**
-   `comm.c`, `index.js`, and `watch_commands.js` each hardcode `0..15`. It now
-   works in both directions and is documented, but three copies can still drift.
+   `comm.c`, `index.js`, and `watch_commands.js` each hardcode `0..18`. It
+   works in both directions and is documented, and since 2026-12-04
+   `protocol.test.js` fails the build if the copies drift apart.
    The clean fix is to drive everything from the SDK's generated `MESSAGE_KEY_*`
    (named keys, base 10000) end to end. Deferred deliberately: it rewrites the
    working comm protocol on both sides and the round-trip can't be verified in
@@ -184,10 +244,8 @@ every emulator takes VNC display :1, so run one platform at a time.
   when paired and the phone reports a sustained stop). A Settings switch would
   let runners who prefer raw elapsed time turn it off. Needs a settings field
   (bump the persist version) + a settings-menu row.
-- **Full-run GPX.** `getGpsTrack()` only returns the last `windowSize` smoothed
-  points, so server-synced GPX is truncated. Out of scope (cloud) but worth
-  fixing if/when cloud save matters; the offline ghost already uses the full
-  track kept in `index.js`.
+- ~~**Full-run GPX.**~~ Done 2026-12-04 (`2b5e75f`): the saved run carries the
+  whole track, thinned to a point every 2 s.
 3. **P3: Offline plan defaults omit "Intervals".** Its distance-based segments
    can't progress without GPS distance, so it would stall offline; it still works
    when paired (the phone supplies it). Leave omitted from offline defaults.
