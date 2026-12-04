@@ -72,6 +72,9 @@ void run_session_phone_ready(void);
 
 typedef enum { PHONE_GPS_OK, PHONE_GPS_OFF, PHONE_GPS_SILENT } PhoneGps;
 
+/** Seconds of this run in heart-rate zones Z1..Z5 (HR_ZONE_COUNT). */
+const uint16_t *run_session_zone_seconds(void);
+
 /**
  * The phone said something about its GPS: a report (pace or MOVING,
  * gps_state 0) or, when it has none to send, a GPS_STATE.

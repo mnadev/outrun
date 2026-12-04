@@ -7,6 +7,9 @@
 #include "support/persist_stub.h"
 #include "unity/unity.h"
 
+#include <stddef.h>
+#include <string.h>
+
 void setUp(void) { persist_stub_reset(); }
 void tearDown(void) {}
 
@@ -80,6 +83,57 @@ void test_garbage_blob_is_rejected(void) {
   const AppSettings *s = settings_get();
   TEST_ASSERT_EQUAL_INT(UNITS_KM, s->units);
   TEST_ASSERT_EQUAL_INT32(DEFAULT_TARGET_PACE_SEC, s->target_pace_sec_per_km);
+}
+
+void test_max_hr_round_trip_and_clamp(void) {
+  settings_init();
+  TEST_ASSERT_EQUAL_UINT8(DEFAULT_MAX_HR, settings_get()->max_hr);
+  settings_set_max_hr(182);
+  settings_init();
+  TEST_ASSERT_EQUAL_UINT8(182, settings_get()->max_hr);
+  settings_set_max_hr(100);
+  TEST_ASSERT_EQUAL_UINT8(MAX_HR_MIN, settings_get()->max_hr);
+  settings_set_max_hr(250);
+  TEST_ASSERT_EQUAL_UINT8(MAX_HR_MAX, settings_get()->max_hr);
+}
+
+void test_max_hr_fits_in_what_was_padding(void) {
+  // So a v2 blob (without max_hr) has exactly the v3 size and is kept.
+  TEST_ASSERT_EQUAL(sizeof(AppSettings), (offsetof(AppSettings, max_hr) + 3) / 4 * 4);
+}
+
+void test_v2_blob_keeps_its_settings_and_gains_max_hr(void) {
+  // The persisted format: magic 'OU', version, then AppSettings.
+  struct {
+    uint16_t magic;
+    uint16_t version;
+    AppSettings settings;
+  } v2;
+  memset(&v2, 0, sizeof(v2));
+  v2.magic = 0x4F55;
+  v2.version = 2;
+  v2.settings.units = UNITS_MI;
+  v2.settings.target_pace_sec_per_km = 360;
+  v2.settings.hr_zone_lo = 130;
+  v2.settings.hr_zone_hi = 160;
+  v2.settings.pace_alerts_enabled = true;
+  v2.settings.hr_alerts_enabled = false;
+  v2.settings.accent = ACCENT_CYAN;
+  v2.settings.max_hr = 0xAA; // padding garbage in a v2 blob
+  persist_stub_write_raw(SETTINGS_PERSIST_KEY, &v2, sizeof(v2));
+
+  settings_init();
+  const AppSettings *s = settings_get();
+  TEST_ASSERT_EQUAL_INT(UNITS_MI, s->units);
+  TEST_ASSERT_EQUAL_INT32(360, s->target_pace_sec_per_km);
+  TEST_ASSERT_EQUAL_UINT8(130, s->hr_zone_lo);
+  TEST_ASSERT_FALSE(s->hr_alerts_enabled);
+  TEST_ASSERT_EQUAL_INT(ACCENT_CYAN, s->accent);
+  TEST_ASSERT_EQUAL_UINT8(DEFAULT_MAX_HR, s->max_hr);
+  // Saved back as v3: a relaunch reads the same.
+  settings_init();
+  TEST_ASSERT_EQUAL_INT(UNITS_MI, settings_get()->units);
+  TEST_ASSERT_EQUAL_UINT8(DEFAULT_MAX_HR, settings_get()->max_hr);
 }
 
 // --- HR-zone clamping ------------------------------------------------------
@@ -208,6 +262,9 @@ int main(void) {
   RUN_TEST(test_accent_rejects_out_of_range);
   RUN_TEST(test_legacy_unversioned_blob_is_rejected);
   RUN_TEST(test_garbage_blob_is_rejected);
+  RUN_TEST(test_max_hr_round_trip_and_clamp);
+  RUN_TEST(test_max_hr_fits_in_what_was_padding);
+  RUN_TEST(test_v2_blob_keeps_its_settings_and_gains_max_hr);
   RUN_TEST(test_hr_zone_preserves_width_at_high_clamp);
   RUN_TEST(test_hr_zone_preserves_width_at_low_clamp);
   RUN_TEST(test_hr_zone_rejects_inverted_band);

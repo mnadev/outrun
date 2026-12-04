@@ -10,7 +10,10 @@
 // blob is detected and ignored instead of being misread as the current struct.
 // Bump SETTINGS_VERSION whenever the AppSettings layout changes.
 #define SETTINGS_MAGIC 0x4F55u // 'O','U'
-#define SETTINGS_VERSION 2u     // v2 added AppSettings.accent
+#define SETTINGS_VERSION 3u     // v2 added AppSettings.accent, v3 max_hr
+// v3 only filled padding (max_hr is the last byte of a struct padded to a
+// multiple of 4), so a v2 blob is the same size: it is kept, not dropped.
+#define SETTINGS_VERSION_V2 2u
 
 typedef struct {
   uint16_t magic;
@@ -28,6 +31,7 @@ static void apply_defaults(void) {
   s_settings.pace_alerts_enabled = true;
   s_settings.hr_alerts_enabled = true;
   s_settings.accent = ACCENT_THEME;
+  s_settings.max_hr = DEFAULT_MAX_HR;
 }
 
 void settings_init(void) {
@@ -37,9 +41,13 @@ void settings_init(void) {
     PersistedSettings stored;
     int read = persist_read_data(SETTINGS_PERSIST_KEY, &stored, sizeof(stored));
     if (read == (int)sizeof(stored) && stored.magic == SETTINGS_MAGIC &&
-        stored.version == SETTINGS_VERSION) {
+        (stored.version == SETTINGS_VERSION || stored.version == SETTINGS_VERSION_V2)) {
       s_settings = stored.settings;
       loaded = true;
+      if (stored.version == SETTINGS_VERSION_V2) {
+        s_settings.max_hr = DEFAULT_MAX_HR; // what was padding
+        settings_save();
+      }
     }
     // Unrecognized/old-format data is intentionally dropped here; we fall back
     // to defaults below and overwrite it in the current versioned format.
@@ -57,6 +65,10 @@ void settings_init(void) {
 
   if (s_settings.accent >= ACCENT_COUNT) {
     s_settings.accent = ACCENT_THEME;
+  }
+
+  if (s_settings.max_hr < MAX_HR_MIN || s_settings.max_hr > MAX_HR_MAX) {
+    s_settings.max_hr = DEFAULT_MAX_HR;
   }
 }
 
@@ -77,6 +89,19 @@ void settings_set_target_pace(int32_t pace_sec_per_km) {
   s_settings.target_pace_sec_per_km = pace_sec_per_km;
   settings_save();
 }
+
+#if !defined(PBL_PLATFORM_APLITE)
+void settings_set_max_hr(uint8_t bpm) {
+  if (bpm < MAX_HR_MIN) {
+    bpm = MAX_HR_MIN;
+  }
+  if (bpm > MAX_HR_MAX) {
+    bpm = MAX_HR_MAX;
+  }
+  s_settings.max_hr = bpm;
+  settings_save();
+}
+#endif
 
 void settings_set_hr_zone(uint8_t lo, uint8_t hi) {
   if (hi <= lo) {

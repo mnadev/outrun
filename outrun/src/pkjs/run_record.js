@@ -100,7 +100,9 @@ function buildRunRecord(summary, phone, track) {
     avgHr: summary.avgHr > 0 ? summary.avgHr : null,
     catches: summary.catches,
     closestCallM: summary.closestCallM,
-    targetPace: summary.targetPace > 0 ? summary.targetPace : null
+    targetPace: summary.targetPace > 0 ? summary.targetPace : null,
+    // Seconds in heart-rate zones Z1..Z5 (a watch with heart rate, v2 record).
+    hrZonesSec: summary.zoneSec || null
   };
 }
 

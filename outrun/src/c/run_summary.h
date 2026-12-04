@@ -18,8 +18,8 @@
 #include "pace_engine.h"
 #include "run_state.h"
 
-#define RUN_SUMMARY_VERSION 1
-#define RUN_SUMMARY_LEN 18
+#define RUN_SUMMARY_VERSION 2
+#define RUN_SUMMARY_LEN 28
 #define RUN_SUMMARY_NO_PLAN 0xFF
 
 /**
@@ -29,7 +29,9 @@
  *   [13-14] closest call m | [15] flags: bit0 chased, bit1 planned, bit2 plan
  *   completed | [16] plan index (RUN_SUMMARY_NO_PLAN) | [17] final lead m
  *   (the wrist's verdict: escaped when > 0)
+ * v2 appends: [18-27] seconds in heart-rate zones Z1..Z5, u16 each.
+ * zone_sec may be NULL (no heart rate): zeros.
  */
 void run_summary_pack(uint8_t out[RUN_SUMMARY_LEN], const RunStats *stats,
                       const PaceData *pace, bool planned, bool plan_completed,
-                      uint8_t plan_index);
+                      uint8_t plan_index, const uint16_t *zone_sec);

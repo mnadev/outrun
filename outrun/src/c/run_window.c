@@ -16,6 +16,7 @@
 #include "haptic_feedback.h"
 #include "pace_engine.h"
 #include "plan.h"
+#include "hr_stats.h"
 #include "run_session.h"
 #include "run_state.h"
 #include "settings.h"
@@ -337,11 +338,22 @@ static void draw_info(GContext *ctx, const RunLayout *l, const char *text,
                     l->info.size.w - 2 * l->pad, l->info.size.h);
 #if UI_HAS_HR
   if (bpm > 0) {
-    char hr[8];
-    snprintf(hr, sizeof(hr), "%u", bpm);
+    // The intensity zone rides with the number ("157 Z4") when the row has
+    // room for it; the context text (ghost, plan step) comes first.
+    char hr[12];
+    uint8_t zone = hr_zone_of(bpm, settings_get()->max_hr);
+    if (zone > 0) {
+      snprintf(hr, sizeof(hr), "%u Z%u", bpm, zone);
+    } else {
+      snprintf(hr, sizeof(hr), "%u", bpm);
+    }
     int16_t hr_w = ui_text_width(hr, l->info_font, box.size.w) + 2;
     int16_t heart_w = l->heart_px + 3;
     int16_t text_w = ui_text_width(text, l->info_font, box.size.w);
+    if (zone > 0 && text_w && text_w + 8 + heart_w + hr_w > box.size.w) {
+      snprintf(hr, sizeof(hr), "%u", bpm);
+      hr_w = ui_text_width(hr, l->info_font, box.size.w) + 2;
+    }
     int16_t x; // where the heart rate starts
     if (UI_ROUND || !text_w) {
       int16_t spacer = text_w ? 8 : 0;
@@ -665,6 +677,34 @@ static void draw_stat(GContext *ctx, GRect cell, const char *label, const char *
           align, GColorWhite);
 }
 
+#if UI_HAS_HR && defined(PBL_COLOR)
+// Time in heart-rate zones as one bar, Z1 (easy, gray) to Z5 (red).
+static void draw_zone_bar(GContext *ctx, GRect bar, const uint16_t *zone_sec) {
+  static const uint8_t colors[HR_ZONE_COUNT] = {
+      GColorLightGrayARGB8, GColorVividCeruleanARGB8, GColorGreenARGB8,
+      GColorOrangeARGB8,    GColorRedARGB8};
+  uint32_t total = 0;
+  for (int i = 0; i < HR_ZONE_COUNT; i++) {
+    total += zone_sec[i];
+  }
+  if (total == 0) {
+    return;
+  }
+  int16_t x = bar.origin.x;
+  uint32_t done = 0;
+  for (int i = 0; i < HR_ZONE_COUNT; i++) {
+    done += zone_sec[i];
+    // Cumulative edges, so the segments always add up to the whole bar.
+    int16_t end = bar.origin.x + (int16_t)(bar.size.w * done / total);
+    if (end > x) {
+      graphics_context_set_fill_color(ctx, (GColor){.argb = colors[i]});
+      graphics_fill_rect(ctx, GRect(x, bar.origin.y, end - x, bar.size.h), 0, GCornerNone);
+      x = end;
+    }
+  }
+}
+#endif
+
 static void draw_summary(GContext *ctx, GRect b, const RunLayout *l, const RunView *v) {
   const RunStats *stats = v->stats;
   // Only a run the stalker actually chased gets a verdict.
@@ -748,6 +788,15 @@ static void draw_summary(GContext *ctx, GRect b, const RunLayout *l, const RunVi
     draw_stat(ctx, GRect(inset + (i % 2) * col_w, grid_y + (i / 2) * cell_h, col_w, cell_h),
               labels[i], values[i], label_font, value_font, label_h, align);
   }
+#if UI_HAS_HR && defined(PBL_COLOR)
+  if (cells == 4) {
+    // Under the heart rate: where it spent the run, zone by zone.
+    int16_t bar_inset = round ? 36 : inset;
+    draw_zone_bar(ctx, GRect(bar_inset, grid_y + 2 * cell_h + (round ? 2 : 1),
+                             b.size.w - 2 * bar_inset, large ? 6 : 4),
+                  run_session_zone_seconds());
+  }
+#endif
 
   if (!round) {
     int16_t hint_h = large ? 26 : 20;

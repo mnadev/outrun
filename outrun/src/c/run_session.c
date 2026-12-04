@@ -193,7 +193,7 @@ void run_session_stop(void) {
   uint8_t summary[RUN_SUMMARY_LEN];
   run_summary_pack(summary, run_state_get_stats(), pace_engine_get_data(),
                    s_session_type == SESSION_PLANNED, s_plan_progress.completed,
-                   s_plan_progress.plan_index);
+                   s_plan_progress.plan_index, s_hr_stats.zone_sec);
   comm_send_stop(summary);
 #else
   comm_send_stop(NULL);
@@ -283,6 +283,8 @@ void run_session_on_segment_change(void) {
 }
 
 #if !defined(PBL_PLATFORM_APLITE)
+const uint16_t *run_session_zone_seconds(void) { return s_hr_stats.zone_sec; }
+
 void run_session_note_phone_gps(uint8_t gps_state) {
   s_phone_gps_sec = run_state_get_stats()->elapsed_seconds;
   s_phone_gps_state = gps_state;
@@ -325,8 +327,12 @@ void run_session_tick(void) {
 
   const RunStats *stats = run_state_get_stats();
   uint32_t now = stats->elapsed_seconds;
-  hr_stats_add(&s_hr_stats, watch_heart_rate());
+  uint8_t bpm = watch_heart_rate();
+  hr_stats_add(&s_hr_stats, bpm);
   run_state_set_avg_hr(hr_stats_average(&s_hr_stats));
+#if !defined(PBL_PLATFORM_APLITE)
+  hr_stats_count_zone(&s_hr_stats, bpm, settings_get()->max_hr);
+#endif
 
   if (s_session_type == SESSION_PLANNED && s_plan_progress.active) {
     uint32_t seg_elapsed = now - s_segment_start_elapsed;

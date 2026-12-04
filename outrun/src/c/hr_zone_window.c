@@ -6,6 +6,9 @@
  * cancels. The band always keeps at least HR_ZONE_MIN_WIDTH between its ends.
  */
 
+// Heart rate needs Pebble Health; without it (aplite) nothing opens this.
+#if defined(PBL_HEALTH)
+
 #include "hr_zone_window.h"
 
 #include "settings.h"
@@ -20,9 +23,18 @@ static Layer *s_layer;
 static int s_lo;
 static int s_hi;
 static int s_field; // 0 = low, 1 = high
+static bool s_max;  // one dial: max heart rate (in s_lo)
 
 static void adjust(int dir) {
-  if (s_field == 0) {
+  if (s_max) {
+    s_lo += dir;
+    if (s_lo < MAX_HR_MIN) {
+      s_lo = MAX_HR_MIN;
+    }
+    if (s_lo > MAX_HR_MAX) {
+      s_lo = MAX_HR_MAX;
+    }
+  } else if (s_field == 0) {
     s_lo += dir;
     if (s_lo < HR_ZONE_MIN) {
       s_lo = HR_ZONE_MIN;
@@ -48,12 +60,12 @@ static void layer_update(Layer *layer, GContext *ctx) {
   snprintf(lo, sizeof(lo), "%d", s_lo);
   snprintf(hi, sizeof(hi), "%d", s_hi);
   UiPicker picker = {
-      .title = "HR ZONE",
+      .title = s_max ? "MAX HEART RATE" : "HR ZONE",
       .left = lo,
-      .separator = "-",
-      .right = hi,
+      .separator = s_max ? NULL : "-",
+      .right = s_max ? NULL : hi,
       .unit = "beats per minute",
-      .hint = s_field == 0 ? "SELECT: high end" : "SELECT: save",
+      .hint = s_max || s_field == 1 ? "SELECT: save" : "SELECT: high end",
       .selected = s_field,
   };
   ui_draw_picker(ctx, layer_get_bounds(layer), &picker);
@@ -68,6 +80,11 @@ static void down_click_handler(ClickRecognizerRef recognizer, void *context) {
 }
 
 static void select_click_handler(ClickRecognizerRef recognizer, void *context) {
+  if (s_max) {
+    settings_set_max_hr((uint8_t)s_lo);
+    window_stack_pop(true);
+    return;
+  }
   if (s_field == 0) {
     s_field = 1;
     layer_mark_dirty(s_layer);
@@ -108,15 +125,27 @@ static void window_unload(Window *window) {
   s_window = NULL;
 }
 
-void hr_zone_window_push(void) {
-  const AppSettings *settings = settings_get();
-  s_lo = settings->hr_zone_lo;
-  s_hi = settings->hr_zone_hi;
+static void push(void) {
   s_field = 0;
-
   s_window = window_create();
   window_set_click_config_provider(s_window, click_config_provider);
   window_set_window_handlers(
       s_window, (WindowHandlers){.load = window_load, .unload = window_unload});
   window_stack_push(s_window, true);
 }
+
+void hr_zone_window_push(void) {
+  const AppSettings *settings = settings_get();
+  s_lo = settings->hr_zone_lo;
+  s_hi = settings->hr_zone_hi;
+  s_max = false;
+  push();
+}
+
+void hr_zone_window_push_max(void) {
+  s_lo = settings_get()->max_hr;
+  s_max = true;
+  push();
+}
+
+#endif // PBL_HEALTH

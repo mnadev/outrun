@@ -22,6 +22,7 @@ typedef enum {
   SETTING_PACE_ALERTS,
   SETTING_HR_ALERTS,
   SETTING_ACCENT,
+  SETTING_MAX_HR,
 } SettingItem;
 
 // Only rows that do something on this watch: heart-rate rows need Pebble
@@ -29,7 +30,7 @@ typedef enum {
 static const uint8_t ROWS[] = {
     SETTING_THEME,       SETTING_UNITS, SETTING_TARGET_PACE,
 #if defined(PBL_HEALTH)
-    SETTING_HR_ZONE,
+    SETTING_HR_ZONE, SETTING_MAX_HR,
 #endif
     SETTING_PACE_ALERTS,
 #if defined(PBL_HEALTH)
@@ -110,21 +111,29 @@ static void menu_draw_row(GContext *ctx, const Layer *cell_layer, MenuIndex *cel
     snprintf(subtitle, sizeof(subtitle), "%s %s", pace, settings_unit_suffix());
     break;
   }
+#if defined(PBL_HEALTH)
   case SETTING_HR_ZONE:
     title = "HR Zone";
     snprintf(subtitle, sizeof(subtitle), "%u-%u bpm", settings->hr_zone_lo,
              settings->hr_zone_hi);
     break;
+  case SETTING_MAX_HR:
+    title = "Max Heart Rate";
+    snprintf(subtitle, sizeof(subtitle), "%u bpm · sets Z1-Z5", settings->max_hr);
+    break;
+#endif
   case SETTING_PACE_ALERTS:
     title = "Pace Alerts";
     on = settings->pace_alerts_enabled;
     snprintf(subtitle, sizeof(subtitle), "%s", on ? "When off pace" : "Off");
     break;
+#if defined(PBL_HEALTH)
   case SETTING_HR_ALERTS:
     title = "HR Alerts";
     on = settings->hr_alerts_enabled;
     snprintf(subtitle, sizeof(subtitle), "%s", on ? "When out of zone" : "Off");
     break;
+#endif
   case SETTING_ACCENT:
     title = "Accent";
     snprintf(subtitle, sizeof(subtitle), "%s",
@@ -163,17 +172,22 @@ static void menu_select_click(MenuLayer *menu, MenuIndex *cell_index, void *data
   case SETTING_TARGET_PACE:
     pace_window_push();
     break;
-  case SETTING_HR_ZONE:
 #if defined(PBL_HEALTH)
+  case SETTING_HR_ZONE:
     hr_zone_window_push();
-#endif
     break;
+  case SETTING_MAX_HR:
+    hr_zone_window_push_max();
+    break;
+#endif
   case SETTING_PACE_ALERTS:
     settings_set_pace_alerts(!settings->pace_alerts_enabled);
     break;
+#if defined(PBL_HEALTH)
   case SETTING_HR_ALERTS:
     settings_set_hr_alerts(!settings->hr_alerts_enabled);
     break;
+#endif
   case SETTING_ACCENT:
     settings_set_accent((AccentColor)((settings->accent + 1) % ACCENT_COUNT));
     break;

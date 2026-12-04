@@ -130,8 +130,26 @@ describe('stop while paused', function () {
       planned: true,
       planCompleted: true,
       planIndex: 2,
-      finalLeadM: 42
+      finalLeadM: 42,
+      zoneSec: null
     });
+  });
+
+  test('a v2 summary adds seconds in heart-rate zones (test_run_summary.c)', function () {
+    var v2 = SUMMARY.slice();
+    v2[0] = 2;
+    v2.push(0x3C, 0, 0x2C, 0x01, 0x08, 0x07, 0x84, 0x03, 0x41, 0);
+    var s = WatchCommands.parseRunSummary(v2);
+    expect(s.zoneSec).toEqual([60, 300, 1800, 900, 65]);
+    expect(s.elapsedSec).toBe(3725);
+  });
+
+  test('a v2 summary cut short has no zones but the rest stands', function () {
+    var cut = SUMMARY.slice();
+    cut[0] = 2;
+    var s = WatchCommands.parseRunSummary(cut);
+    expect(s.zoneSec).toBeNull();
+    expect(s.distanceM).toBe(10250);
   });
 
   test('a later summary version with extra bytes still decodes', function () {

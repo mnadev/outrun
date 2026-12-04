@@ -183,21 +183,27 @@ void ui_draw_picker(GContext *ctx, GRect b, const UiPicker *p) {
   graphics_fill_rect(ctx, b, 0, GCornerNone);
 
   const bool large = UI_LARGE;
+  // One dial (max heart rate: no right dial) or two (pace minutes:seconds,
+  // a band's ends).
+  const bool one = UI_HAS_HR && !p->right;
+  const int n = one ? 1 : 2;
   // Three-digit dials (heart rate) need a narrower face to fit side by side
-  // on a 144px screen; their separator is drawn as a dash.
-  bool wide = strlen(p->left) > 2 || strlen(p->right) > 2;
+  // on a 144px screen; their separator is drawn as a dash. A lone dial has room.
+  bool wide = !one && (strlen(p->left) > 2 || strlen(p->right) > 2);
   const char *font = wide ? FONT_KEY_LECO_26_BOLD_NUMBERS_AM_PM : FONT_KEY_LECO_42_NUMBERS;
   int16_t glyph_h = wide ? 26 : 42;
   int16_t box_h = wide ? 38 : 50;
 
   int16_t field_w = ui_text_width(p->left, font, b.size.w);
-  int16_t right_w = ui_text_width(p->right, font, b.size.w);
-  if (right_w > field_w) {
-    field_w = right_w;
+  if (!one) {
+    int16_t right_w = ui_text_width(p->right, font, b.size.w);
+    if (right_w > field_w) {
+      field_w = right_w;
+    }
   }
   field_w += wide ? 10 : 12;
-  int16_t sep_w = wide ? 16 : ui_text_width(p->separator, font, b.size.w) + 6;
-  int16_t x0 = (b.size.w - (2 * field_w + sep_w)) / 2;
+  int16_t sep_w = one ? 0 : wide ? 16 : ui_text_width(p->separator, font, b.size.w) + 6;
+  int16_t x0 = (b.size.w - (n * field_w + sep_w)) / 2;
   int16_t row_y = b.size.h / 2 - box_h / 2 - (large ? 8 : 4);
 
   GRect fields[2] = {GRect(x0, row_y, field_w, box_h),
@@ -211,7 +217,7 @@ void ui_draw_picker(GContext *ctx, GRect b, const UiPicker *p) {
 
   // Text sits glyph_h tall; system fonts pad roughly a fifth above the digits.
   int16_t text_dy = (box_h - glyph_h) / 2 - glyph_h / 5;
-  for (int i = 0; i < 2; i++) {
+  for (int i = 0; i < n; i++) {
     GColor color = GColorWhite;
     if (i == p->selected) {
       graphics_context_set_fill_color(ctx, hi);
@@ -225,7 +231,9 @@ void ui_draw_picker(GContext *ctx, GRect b, const UiPicker *p) {
             GRect(fields[i].origin.x, row_y + text_dy, field_w, glyph_h + 8),
             GTextAlignmentCenter, color);
   }
-  if (wide) {
+  if (one) {
+    // No separator.
+  } else if (wide) {
     graphics_context_set_fill_color(ctx, GColorWhite);
     graphics_fill_rect(ctx, GRect(x0 + field_w + 4, row_y + box_h / 2 - 1, sep_w - 8, 3), 0,
                        GCornerNone);

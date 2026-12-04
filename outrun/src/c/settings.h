@@ -37,6 +37,7 @@ typedef struct {
   bool pace_alerts_enabled;
   bool hr_alerts_enabled;
   uint8_t accent; // AccentColor
+  uint8_t max_hr; // for intensity zones Z1-Z5 (hr_stats.h)
 } AppSettings;
 
 #define SETTINGS_PERSIST_KEY 1
@@ -47,6 +48,10 @@ typedef struct {
 // unit so stepping it up/down preserves its width at the edges.
 #define HR_ZONE_MIN 60
 #define HR_ZONE_MAX 220
+// Max heart rate: the default suits most adult runners; the picker's range.
+#define DEFAULT_MAX_HR 190
+#define MAX_HR_MIN 140
+#define MAX_HR_MAX 220
 #define METERS_PER_MILE 1609
 // One target-pace button step, expressed in the user's display unit (seconds
 // per km or per mile). Converted to sec/km via settings_pace_step_to_sec_per_km.
@@ -57,6 +62,11 @@ const AppSettings *settings_get(void);
 void settings_set_units(DistanceUnits units);
 void settings_set_target_pace(int32_t pace_sec_per_km);
 void settings_set_hr_zone(uint8_t lo, uint8_t hi);
+
+#if !defined(PBL_PLATFORM_APLITE)
+/** Max heart rate for intensity zones, clamped to MAX_HR_MIN..MAX_HR_MAX. */
+void settings_set_max_hr(uint8_t bpm);
+#endif
 void settings_set_pace_alerts(bool enabled);
 void settings_set_hr_alerts(bool enabled);
 void settings_set_accent(AccentColor accent);
