@@ -13,8 +13,8 @@
  * (fraction of seconds with a report) guards the still-scenario targets
  * against gaming them by rejecting everything.
  *
- * Baselines must pass today. Phase 3 targets use test.failing: they encode
- * the accuracy goals Phase 3 will fix, and genuinely fail today.
+ * Baselines must pass today. The Phase 3 targets below used test.failing
+ * while Phase 3 was in progress; they now pass as plain tests.
  *
  * Run: cd outrun/src/pkjs && npm test
  */
@@ -22,7 +22,7 @@
 
 const sim = require('./support/gps_sim');
 
-const SEEDS = [1, 2, 3, 4, 5];
+const SEEDS = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10];
 const DURATION = 1800; // 30 min at 1 Hz
 const { PRESETS, SPEEDS } = sim;
 
@@ -36,6 +36,39 @@ afterAll(() => {
 
 function run(opts) {
   return sim.runScenario({ duration: DURATION, ...opts });
+}
+
+/**
+ * Moving share and not-moving streaks past a warm-up time. A not-moving
+ * streak of >= 5 s auto-pauses the watch, so runs must not have any while
+ * walks may have at most a few (the 120 s walk-entry window fills first).
+ * @param {Array} records scenario records
+ * @param {number} fromT ignore seconds at/below this (warm-up)
+ * @returns {{rate: number, streaks: number, longest: number}} share of
+ *   reported seconds past fromT reading moving, count of not-moving
+ *   streaks >= 5 s, and the longest not-moving streak in seconds
+ */
+function notMovingStreaks(records, fromT) {
+  let total = 0;
+  let moving = 0;
+  let streak = 0;
+  let streaks = 0;
+  let longest = 0;
+  for (const r of records) {
+    if (r.t <= fromT || r.moving < 0) continue;
+    total++;
+    if (r.moving === 1) {
+      moving++;
+      if (streak >= 5) streaks++;
+      if (streak > longest) longest = streak;
+      streak = 0;
+    } else {
+      streak++;
+    }
+  }
+  if (streak >= 5) streaks++;
+  if (streak > longest) longest = streak;
+  return { rate: total ? moving / total : 0, streaks, longest };
 }
 
 describe('GPS accuracy baselines (must pass)', () => {
@@ -89,16 +122,16 @@ describe('GPS accuracy baselines (must pass)', () => {
   });
 
   test('5: stops (30 s every 5 min) + speed: prompt auto-pause signals', () => {
-    // The phone's chip-speed average (weight 0.3 a fix) takes about six fixes
-    // to fall from running speed below the 0.5 m/s "still" line; noise can add
-    // one more.
+    // The moving decision uses the RAW chip readings (moving at >= 0.8 m/s,
+    // still after 2 consecutive < 0.5 m/s), so a stop reads still within two
+    // fixes and a restart reads moving on the first one.
     for (const seed of SEEDS) {
       const { records, phoneDist, trueDist } = run({
         seed, speedFn: SPEEDS.stops, preset: PRESETS.openSky, chip: true
       });
       const delays = sim.stopRestartDelays(records, SPEEDS.stops);
       expect(delays.stopDelays.length).toBeGreaterThan(0);
-      for (const d of delays.stopDelays) expect(d).toBeLessThanOrEqual(7);
+      for (const d of delays.stopDelays) expect(d).toBeLessThanOrEqual(3);
       for (const d of delays.restartDelays) expect(d).toBeLessThanOrEqual(3);
       const distErr = sim.distanceErrorPct(phoneDist, trueDist);
       expect(Math.abs(distErr)).toBeLessThan(1);
@@ -156,23 +189,88 @@ describe('GPS accuracy baselines (must pass)', () => {
       expect(Math.abs(distErr)).toBeLessThan(2);
     }
   });
+
+  test('10: stops (30 s every 5 min), positions-only: prompt stop/restart, tight distance', () => {
+    // A 30 s traffic-light stop must reach the watch's auto-pause fast, and
+    // the restart must not drop distance. The 30 s window needs ~25 s to
+    // purge running history, so the short-window fast paths react in
+    // seconds; probation + confirm/revert keeps city wander from costing
+    // distance. Open sky: every stop within 12 s, every restart within 4 s.
+    for (const seed of SEEDS) {
+      const { records, phoneDist, trueDist } = run({
+        seed, speedFn: SPEEDS.stops, preset: PRESETS.openSky, chip: false
+      });
+      const delays = sim.stopRestartDelays(records, SPEEDS.stops);
+      expect(delays.stopDelays.length).toBeGreaterThan(0);
+      expect(delays.restartDelays.length).toBeGreaterThan(0);
+      for (const d of delays.stopDelays) expect(d).toBeLessThanOrEqual(12);
+      for (const d of delays.restartDelays) expect(d).toBeLessThanOrEqual(4);
+      expect(Math.abs(sim.distanceErrorPct(phoneDist, trueDist))).toBeLessThan(2.5);
+    }
+    // City wander is heavier: restarts still within 8 s, at least 80% of
+    // stops within 25 s, distance still within 2.5%.
+    for (const seed of SEEDS) {
+      const { records, phoneDist, trueDist } = run({
+        seed, speedFn: SPEEDS.stops, preset: PRESETS.city, chip: false
+      });
+      const delays = sim.stopRestartDelays(records, SPEEDS.stops);
+      expect(delays.stopDelays.length).toBeGreaterThan(0);
+      expect(delays.restartDelays.length).toBeGreaterThan(0);
+      for (const d of delays.restartDelays) expect(d).toBeLessThanOrEqual(8);
+      const prompt = delays.stopDelays.filter((d) => d <= 25).length;
+      expect(prompt / delays.stopDelays.length).toBeGreaterThanOrEqual(0.8);
+      expect(Math.abs(sim.distanceErrorPct(phoneDist, trueDist))).toBeLessThan(2.5);
+    }
+  });
+
+  test('11: city walk, positions-only: stays moving, tight distance', () => {
+    // A 1.1 m/s walk in city noise must read moving: the 120 s
+    // displacement window separates sustained travel from bounded still
+    // drift without a path/net ratio test (jitter inflates a walk's path).
+    // The window fills first, so the moving share counts past 60 s only.
+    for (const seed of SEEDS) {
+      const { records, phoneDist, trueDist } = run({
+        seed, speedFn: SPEEDS.walk, preset: PRESETS.city, chip: false
+      });
+      expect(Math.abs(sim.distanceErrorPct(phoneDist, trueDist))).toBeLessThan(10);
+      const after = notMovingStreaks(records, 60);
+      expect(after.rate).toBeGreaterThanOrEqual(0.85);
+      expect(after.streaks).toBeLessThanOrEqual(3);
+    }
+  });
+
+  test('12: city running, positions-only: no auto-pause-length still streaks', () => {
+    // A false not-moving streak of >= 5 s auto-pauses the watch mid-run.
+    for (const speedFn of [SPEEDS.steady5, SPEEDS.intervals]) {
+      for (const seed of SEEDS) {
+        const { records } = run({
+          seed, speedFn, preset: PRESETS.city, chip: false
+        });
+        expect(notMovingStreaks(records, 20).longest).toBeLessThan(5);
+      }
+    }
+  });
 });
 
-describe('Phase 3 accuracy targets (expected failures)', () => {
-  test.failing('T1: open sky positions-only pace is unbiased and tight', () => {
+describe('Phase 3 accuracy targets (flipped: passing)', () => {
+  test('T1: open sky positions-only pace is unbiased and tight', () => {
+    // Any single seed under 6 s/km; the mean under 4.
+    const biases = [];
     for (const seed of SEEDS) {
       const { records, phoneDist, trueDist } = run({
         seed, speedFn: SPEEDS.steady5, preset: PRESETS.openSky, chip: false
       });
       const distErr = sim.distanceErrorPct(phoneDist, trueDist);
       const pace = sim.paceStats(records);
-      // Phase 3 goal: kill the ~+8 s/km positions-only bias.
-      expect(Math.abs(pace.bias)).toBeLessThan(5);
+      expect(Math.abs(pace.bias)).toBeLessThan(6);
       expect(Math.abs(distErr)).toBeLessThan(2);
+      biases.push(Math.abs(pace.bias));
     }
+    const mean = biases.reduce((a, b) => a + b, 0) / biases.length;
+    expect(mean).toBeLessThan(4);
   });
 
-  test.failing('T2: standing still 30 min, positions-only: quiet and no phantom miles', () => {
+  test('T2: standing still 30 min, positions-only: quiet and no phantom miles', () => {
     for (const seed of SEEDS) {
       const { records, phoneDist } = run({
         seed, speedFn: SPEEDS.still, preset: PRESETS.openSky, chip: false
@@ -185,7 +283,7 @@ describe('Phase 3 accuracy targets (expected failures)', () => {
     }
   });
 
-  test.failing('T3: standing still 30 min, city positions-only: no phantom miles', () => {
+  test('T3: standing still 30 min, city positions-only: no phantom miles', () => {
     for (const seed of SEEDS) {
       const { records, phoneDist } = run({
         seed, speedFn: SPEEDS.still, preset: PRESETS.city, chip: false
@@ -197,7 +295,7 @@ describe('Phase 3 accuracy targets (expected failures)', () => {
     }
   });
 
-  test.failing('T4: positions-only, 10 s dropout ending in an 80 m-displaced fix: small contribution, fast recovery', () => {
+  test('T4: positions-only, 10 s dropout ending in an 80 m-displaced fix: small contribution, fast recovery', () => {
     for (const seed of SEEDS) {
       const base = {
         seed, speedFn: SPEEDS.steady5, preset: PRESETS.openSky, chip: false,

@@ -9,9 +9,15 @@
 
 /**
  * Feed a fix to the calculator and decide what to report.
+ *
+ * Whether the runner is moving comes from the calculator's hysteresis
+ * state (raw chip readings, or net displacement over a trailing window
+ * positions-only), not from an instant speed comparison: a single noisy
+ * sample must not flip the watch's auto-pause. moveThresholdMps is kept
+ * for call-site compatibility but no longer decides movement.
  * @param {PaceCalculator} calculator
  * @param {Object} location {lat, lng, accuracy, timestamp}
- * @param {number} moveThresholdMps speed below which the runner counts as stopped
+ * @param {number} moveThresholdMps (unused; movement is the hysteresis state)
  * @param {function(Object)} [onAccepted] called with the (smoothed) fix if used
  * @returns {{pace: number, moving: boolean}|null} null: send nothing
  */
@@ -27,7 +33,7 @@ function reportForFix(calculator, location, moveThresholdMps, onAccepted) {
   }
   return {
     pace: calculator.getCurrentPace(),
-    moving: calculator.getCurrentSpeed() >= moveThresholdMps
+    moving: calculator.isMoving()
   };
 }
 

@@ -67,4 +67,43 @@ describe('GpsKalman', function () {
     expect(e.lng).toBeCloseTo(20.0, 6);
     expect(e.speed).toBe(0);
   });
+
+  describe('Phase 3: accuracy/1.5 scaling and prediction helpers', function () {
+    test('per-axis sigma is accuracy / 1.5', function () {
+      var k = new GpsKalman();
+      expect(k.sigmaFromAccuracy(6)).toBeCloseTo(4, 10);
+      expect(k.sigmaFromAccuracy(15)).toBeCloseTo(10, 10);
+      expect(k.measurementVariance(6)).toBeCloseTo(16, 10);
+      // Unusable accuracy falls back to sigma 1, never 0/NaN.
+      expect(k.sigmaFromAccuracy(0)).toBe(1);
+      expect(k.sigmaFromAccuracy(-3)).toBe(1);
+    });
+
+    test('speedVariance is 0 before the first fix, positive after', function () {
+      var k = new GpsKalman();
+      expect(k.speedVariance()).toBe(0);
+      k.update(40.0, -73.0, 5, 0);
+      expect(k.speedVariance()).toBeGreaterThan(0);
+    });
+
+    test('coast predicts along the velocity without mutating', function () {
+      var k = new GpsKalman();
+      var M = 6371000 * Math.PI / 180;
+      k.update(40.0, -73.0, 5, 0);
+      // Run due north at ~3 m/s for a while so the velocity converges.
+      for (var i = 1; i <= 30; i++) {
+        k.update(40.0 + (3 * i) / M, -73.0, 5, 1);
+      }
+      var c = k.coast(10);
+      // ~30 m north of the last fix, uncertainty grows with the coast.
+      expect(c.lat).toBeGreaterThan(40.0 + 95 / M);
+      expect(c.lat).toBeLessThan(40.0 + 125 / M);
+      expect(c.varE + c.varN).toBeGreaterThan(0);
+      // Pure: a second coast agrees, and the filter state is untouched.
+      var c2 = k.coast(10);
+      expect(c2.lat).toBeCloseTo(c.lat, 12);
+      var e = k.update(40.0 + 93 / M, -73.0, 5, 1);
+      expect(e.speed).toBeGreaterThan(2);
+    });
+  });
 });

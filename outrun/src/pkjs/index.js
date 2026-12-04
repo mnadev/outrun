@@ -271,6 +271,7 @@ function reportFix(location) {
     if (!report) {
         return;
     }
+    GhostRacing.noteMoving(report.moving);
     if (report.pace > 0) {
         sendPaceUpdate(report.pace, report.moving);
     } else {
@@ -409,25 +410,22 @@ function isEmulator() {
     }
 }
 
-function startTracking() {
-    if (isTracking) return;
-
-    console.log('Starting GPS tracking...');
-    isTracking = true;
-    isPaused = false;
-    paceCalculator.reset();
-    activeSegment = null;
-    segmentStartTime = null;
-    fullTrack = [];
-
-    // Load cached segments
-    StravaSegments.loadCachedSegments();
-
-    // Race your most recent run as a ghost rival (offline, on-phone storage).
-    startGhostRace();
-
+/**
+ * Start the GPS watch: real geolocation on the phone, the debug simulator
+ * on the emulator (whose geolocation only ever returns a 1 km blur).
+ */
+function startWatch() {
     if (typeof navigator === 'undefined' || !navigator.geolocation || isEmulator()) {
         startDebugSimulator();
+        return;
+    }
+
+    // A manual resume from the watch's auto-pause sends CMD_RESUME while the
+    // phone isn't paused (and duplicate commands can arrive), so resumeTracking
+    // can run while the GPS watch is already active. Starting a second watch
+    // would overwrite watchId: the first watch could never be cleared (GPS
+    // keeps running after the run) and every fix would be processed twice.
+    if (watchId !== null) {
         return;
     }
 
@@ -448,6 +446,42 @@ function startTracking() {
 }
 
 /**
+ * Stop the GPS watch. Auto-pause is watch-only and keeps the phone's GPS
+ * running (its movement reports are what resume the run); only a manual
+ * pause stops the watch, and resume starts it again.
+ */
+function stopWatch() {
+    stopDebugSimulator();
+
+    if (watchId !== null) {
+        if (typeof navigator !== 'undefined' && navigator.geolocation) {
+            navigator.geolocation.clearWatch(watchId);
+        }
+        watchId = null;
+    }
+}
+
+function startTracking() {
+    if (isTracking) return;
+
+    console.log('Starting GPS tracking...');
+    isTracking = true;
+    isPaused = false;
+    paceCalculator.reset();
+    activeSegment = null;
+    segmentStartTime = null;
+    fullTrack = [];
+
+    // Load cached segments
+    StravaSegments.loadCachedSegments();
+
+    // Race your most recent run as a ghost rival (offline, on-phone storage).
+    startGhostRace();
+
+    startWatch();
+}
+
+/**
  * Stop GPS tracking
  */
 function stopTracking() {
@@ -457,12 +491,7 @@ function stopTracking() {
     isTracking = false;
     isPaused = false;
 
-    stopDebugSimulator();
-
-    if (watchId !== null) {
-        navigator.geolocation.clearWatch(watchId);
-        watchId = null;
-    }
+    stopWatch();
 
     if (activeSegment !== null) {
         sendSegmentEnd();
@@ -531,6 +560,9 @@ function handleAppMessage(e) {
         pauseTracking: function () {
             isPaused = true;
             isTracking = false;
+            // Manual pause stops the GPS watch (started again on resume);
+            // auto-pause is watch-only and keeps it running.
+            stopWatch();
             GhostRacing.pause();
         },
         resumeTracking: function () {
@@ -540,6 +572,7 @@ function handleAppMessage(e) {
             }
             isPaused = false;
             isTracking = true;
+            startWatch();
             GhostRacing.resume();
         },
         setTargetPace: function (pace) {
@@ -622,3 +655,18 @@ Pebble.addEventListener('webviewclosed', function (e) {
         }
     }
 });
+
+// Test hooks: the entry point otherwise exports nothing. Jest loads this
+// module with faked globals to drive the watch-command handlers and the
+// GPS watch helpers.
+if (typeof module !== 'undefined' && module.exports) {
+    module.exports.__test__ = {
+        startWatch: startWatch,
+        stopWatch: stopWatch,
+        handleAppMessage: handleAppMessage,
+        reportFix: reportFix,
+        isTracking: function () { return isTracking; },
+        isPaused: function () { return isPaused; },
+        watchId: function () { return watchId; }
+    };
+}

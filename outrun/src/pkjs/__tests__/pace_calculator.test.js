@@ -678,4 +678,147 @@ describe('PaceCalculator', () => {
       expect(Math.abs(calculator.getCurrentPace() - 333)).toBeLessThan(25);
     });
   });
+
+  describe('Phase 3: movement hysteresis and outlier handling', () => {
+    const M_PER_DEG = 6371000 * Math.PI / 180;
+
+    // A fix `metersNorth` m north of 40.0, -73.0 at second `s`.
+    function fix(metersNorth, s, speed) {
+      const loc = { lat: 40.0 + metersNorth / M_PER_DEG, lng: -73.0,
+                    accuracy: 5, timestamp: 1000000 + s * 1000 };
+      if (speed !== undefined) loc.speed = speed;
+      return loc;
+    }
+
+    describe('chip hysteresis', () => {
+      test('moving on the first running chip reading', () => {
+        calculator.addLocation(fix(0, 0, 3));
+        expect(calculator.isMoving()).toBe(false); // no window/velocity yet
+        calculator.addLocation(fix(3, 1, 3));
+        expect(calculator.isMoving()).toBe(true);
+      });
+
+      test('a single sub-still reading holds moving, two stop it', () => {
+        for (let s = 0; s <= 5; s++) calculator.addLocation(fix(3 * s, s, 3));
+        expect(calculator.isMoving()).toBe(true);
+        // A bare 0 straight after speed reads as "unknown", not stopped...
+        calculator.addLocation(fix(18, 6, 0));
+        expect(calculator.isMoving()).toBe(true);
+        // ...then two genuine 0s in a row stop the run.
+        calculator.addLocation(fix(18, 7, 0));
+        calculator.addLocation(fix(18, 8, 0));
+        expect(calculator.isMoving()).toBe(false);
+      });
+
+      test('the mid band (0.5-0.8) holds the state either way', () => {
+        for (let s = 0; s <= 3; s++) calculator.addLocation(fix(3 * s, s, 3));
+        expect(calculator.isMoving()).toBe(true);
+        calculator.addLocation(fix(12.6, 4, 0.6));
+        expect(calculator.isMoving()).toBe(true);
+        // ...and from still it does not start moving either.
+        calculator.reset();
+        for (let s = 0; s <= 3; s++) calculator.addLocation(fix(0, 600 + s, 0));
+        expect(calculator.isMoving()).toBe(false);
+        calculator.addLocation(fix(0.6, 604, 0.6));
+        expect(calculator.isMoving()).toBe(false);
+      });
+    });
+
+    describe('positions-only window', () => {
+      test('a steady walk reads moving and counts distance', () => {
+        for (let s = 0; s <= 60; s++) calculator.addLocation(fix(1.1 * s, s));
+        expect(calculator.isMoving()).toBe(true);
+        // True 66 m; the first few seconds fill the window.
+        expect(calculator.getTotalDistance()).toBeGreaterThan(50);
+      });
+
+      test('standing still reads still quickly and counts nothing', () => {
+        for (let s = 0; s <= 10; s++) calculator.addLocation(fix(0, s));
+        expect(calculator.isMoving()).toBe(false);
+        expect(calculator.getTotalDistance()).toBe(0);
+      });
+
+      test('no distance accrues while the window says still', () => {
+        // Walk 20 s, then stand 40 s: the ledger must freeze on the stop
+        // (a few meters accrue while the window drains, then nothing).
+        for (let s = 0; s <= 20; s++) calculator.addLocation(fix(3 * s, s));
+        const moving = calculator.getTotalDistance();
+        expect(moving).toBeGreaterThan(40);
+        for (let s = 21; s <= 60; s++) calculator.addLocation(fix(60, s));
+        expect(calculator.isMoving()).toBe(false);
+        expect(calculator.getTotalDistance() - moving).toBeLessThan(10);
+      });
+    });
+
+    describe('outlier gate and re-anchor', () => {
+      test('a teleport past the speed cap is rejected and counts nothing', () => {
+        for (let s = 0; s <= 9; s++) calculator.addLocation(fix(3 * s, s));
+        const before = calculator.getTotalDistance();
+        expect(calculator.addLocation(fix(30 + 80, 10))).toBe(false);
+        expect(calculator.getTotalDistance()).toBe(before);
+        // The run continues where it really is.
+        expect(calculator.addLocation(fix(33, 11))).toBe(true);
+        expect(calculator.getTotalDistance()).toBeGreaterThan(before);
+      });
+
+      test('a multipath jump inside the speed cap is gated vs prediction', () => {
+        for (let s = 0; s <= 9; s++) calculator.addLocation(fix(3 * s, s));
+        const before = calculator.getTotalDistance();
+        // +45 m over a 5 s gap reads as 12 m/s (under the cap) but lands
+        // ~45 m off the coasted prediction: rejected.
+        expect(calculator.addLocation(fix(27 + 15 + 45, 14))).toBe(false);
+        expect(calculator.getTotalDistance()).toBe(before);
+        // The true fix right behind it is accepted.
+        expect(calculator.addLocation(fix(45, 15))).toBe(true);
+      });
+
+      test('a stationary dropout + re-anchor counts no gap line', () => {
+        // Standing still 30 s (moving stays false), a 10 s dropout, then 6
+        // fixes agreeing 80 m away: multipath while stationary, not travel.
+        for (let s = 0; s <= 30; s++) calculator.addLocation(fix(0, s));
+        expect(calculator.isMoving()).toBe(false);
+        const before = calculator.getTotalDistance();
+        expect(calculator.addLocation(fix(80, 41))).toBe(false);
+        expect(calculator.addLocation(fix(80, 42))).toBe(false);
+        expect(calculator.addLocation(fix(80, 43))).toBe(true); // re-anchor
+        expect(calculator.addLocation(fix(80, 44))).toBe(true);
+        expect(calculator.addLocation(fix(80, 45))).toBe(true);
+        expect(calculator.addLocation(fix(80, 46))).toBe(true);
+        expect(calculator.isMoving()).toBe(false);
+        expect(calculator.getTotalDistance() - before).toBeLessThan(10);
+      });
+
+      test('a dropout + re-anchor while moving still counts the gap line', () => {
+        // Running 3 m/s, a 10 s dropout, then fixes agreeing 80 m ahead: the
+        // reachable gap line counts like any gap crossing.
+        for (let s = 0; s <= 30; s++) calculator.addLocation(fix(3 * s, s));
+        expect(calculator.isMoving()).toBe(true);
+        const before = calculator.getTotalDistance();
+        for (let s = 0; s < 6; s++) {
+          calculator.addLocation(fix(170, 41 + s));
+        }
+        // The straight line across the dropout counts; the stationary tail
+        // adds ~nothing.
+        const gained = calculator.getTotalDistance() - before;
+        expect(gained).toBeGreaterThan(70);
+        expect(gained).toBeLessThan(95);
+      });
+      test('three agreeing rejects re-anchor without counting the jump', () => {
+        for (let s = 0; s <= 9; s++) calculator.addLocation(fix(3 * s, s));
+        const before = calculator.getTotalDistance();
+        // Multipath shoves every fix 80 m north; the runner keeps going.
+        expect(calculator.addLocation(fix(30 + 80, 10))).toBe(false);
+        expect(calculator.addLocation(fix(33 + 80, 11))).toBe(false);
+        expect(calculator.addLocation(fix(36 + 80, 12))).toBe(true); // re-anchor
+        // The jump itself was never counted...
+        expect(calculator.getTotalDistance() - before).toBeLessThan(20);
+        // ...and the run continues from the new spot at full rate.
+        expect(calculator.addLocation(fix(39 + 80, 13))).toBe(true);
+        expect(calculator.addLocation(fix(42 + 80, 14))).toBe(true);
+        const d = calculator.getTotalDistance() - before;
+        expect(d).toBeGreaterThan(0);
+        expect(d).toBeLessThan(25);
+      });
+    });
+  });
 });

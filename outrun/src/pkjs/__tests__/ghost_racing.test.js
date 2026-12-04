@@ -91,6 +91,41 @@ describe('GhostRacing', () => {
         Date.now = realNow;
       }
     });
+
+    it('auto-pauses after 5 still reports, resumes on moving', () => {
+      const ghost = straightGhost();
+      GhostRacing.startRacing(ghost.id);
+      expect(GhostRacing.isAutoPaused()).toBe(false);
+      for (let i = 0; i < 4; i++) GhostRacing.noteMoving(false);
+      expect(GhostRacing.isAutoPaused()).toBe(false); // not yet (4 < 5)
+      GhostRacing.noteMoving(false);
+      expect(GhostRacing.isAutoPaused()).toBe(true);
+      GhostRacing.noteMoving(false); // extra stills stay paused, not double
+      expect(GhostRacing.isAutoPaused()).toBe(true);
+      GhostRacing.noteMoving(true); // moving again: the ghost resumes
+      expect(GhostRacing.isAutoPaused()).toBe(false);
+    });
+
+    it('a manual pause stays in charge over stills and moving', () => {
+      const ghost = straightGhost();
+      GhostRacing.startRacing(ghost.id);
+      GhostRacing.pause(); // the watch's PAUSE command
+      for (let i = 0; i < 6; i++) GhostRacing.noteMoving(false);
+      // Stills must not convert the manual pause into an auto one...
+      expect(GhostRacing.isAutoPaused()).toBe(false);
+      GhostRacing.noteMoving(true);
+      // ...and a moving report must not resume it either.
+      expect(GhostRacing.isAutoPaused()).toBe(false);
+      GhostRacing.resume(); // only the runner resumes it
+      // After the manual resume the still counter starts fresh.
+      for (let i = 0; i < 5; i++) GhostRacing.noteMoving(false);
+      expect(GhostRacing.isAutoPaused()).toBe(true);
+    });
+
+    it('noteMoving without a race is a no-op', () => {
+      expect(() => GhostRacing.noteMoving(false)).not.toThrow();
+      expect(GhostRacing.isAutoPaused()).toBe(false);
+    });
   });
 
   describe('gapLabel', () => {

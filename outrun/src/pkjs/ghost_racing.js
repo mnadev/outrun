@@ -16,6 +16,11 @@ var currentGhost = null;
 var ghostIndex = 0;
 var ghostStartTime = null;
 var ghostPausedAt = null; // Date.now() when the runner paused, else null
+// Auto-pause on standing still: consecutive not-moving reports while racing.
+var ghostStillCount = 0;
+var ghostAutoPaused = false; // this logic paused the ghost (not a manual PAUSE)
+// Not-moving reports in a row before the ghost waits for the runner.
+var GHOST_STILL_PAUSE = 5;
 // Cumulative distance (m) of the ghost up to each point index, built once per
 // race so ahead/behind is a cheap distance-progress comparison, not a guess
 // from wall-clock fractions. ghostCumulative[i] = distance covered by point i.
@@ -127,6 +132,8 @@ function startRacing(ghostId) {
   ghostIndex = 0;
   ghostStartTime = Date.now();
   ghostPausedAt = null;
+  ghostStillCount = 0;
+  ghostAutoPaused = false;
   ghostCumulative = buildCumulativeDistances(ghost.points);
 
   console.log('Racing against ghost: ' + ghost.name);
@@ -226,13 +233,54 @@ function pause() {
 }
 
 /**
- * ...and start it again, shifted by however long you stopped.
+ * ...and start it again, shifted by however long you stopped. A manual
+ * resume also clears a pending auto-pause: the runner is in charge.
  */
 function resume() {
   if (currentGhost && ghostPausedAt !== null) {
     ghostStartTime += Date.now() - ghostPausedAt;
     ghostPausedAt = null;
   }
+  ghostAutoPaused = false;
+}
+
+/**
+ * Feed each movement report (true/false) while racing: pause the ghost
+ * after GHOST_STILL_PAUSE consecutive not-moving reports, resume it on a
+ * moving one -- but only when this logic did the pausing. A manual pause
+ * (the watch's PAUSE command) stays in charge: stills don't touch it and a
+ * moving report doesn't resume it. Call only with real reports (never with
+ * "no report": silence says nothing about movement).
+ * @param {boolean} moving the reported movement state
+ */
+function noteMoving(moving) {
+  if (!currentGhost) {
+    ghostStillCount = 0;
+    return;
+  }
+  if (moving) {
+    ghostStillCount = 0;
+    if (ghostAutoPaused) {
+      resume();
+    }
+    return;
+  }
+  if (ghostPausedAt !== null) {
+    // Paused already -- manual or auto: the pauser stays in charge.
+    return;
+  }
+  ghostStillCount++;
+  if (ghostStillCount >= GHOST_STILL_PAUSE) {
+    pause();
+    ghostAutoPaused = true;
+  }
+}
+
+/**
+ * Whether the still-pause logic (not a manual PAUSE) holds the ghost.
+ */
+function isAutoPaused() {
+  return ghostAutoPaused;
 }
 
 /**
@@ -258,6 +306,8 @@ function stopRacing() {
   ghostIndex = 0;
   ghostStartTime = null;
   ghostPausedAt = null;
+  ghostStillCount = 0;
+  ghostAutoPaused = false;
   ghostCumulative = null;
 }
 
@@ -354,6 +404,8 @@ module.exports = {
   stopRacing: stopRacing,
   pause: pause,
   resume: resume,
+  noteMoving: noteMoving,
+  isAutoPaused: isAutoPaused,
   gapLabel: gapLabel,
   isRacing: isRacing,
   getCurrentGhost: getCurrentGhost,
