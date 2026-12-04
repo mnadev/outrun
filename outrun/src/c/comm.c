@@ -18,7 +18,8 @@ enum {
   KEY_IS_RUNNING = 2,
   KEY_COMMAND = 3,
   KEY_SEGMENT_ACTIVE = 4,
-  KEY_SEGMENT_NAME = 5,
+  // KEY_SEGMENT_NAME was 5: the watch ignores it. Keys are append-only, so
+  // the slot stays reserved.
   KEY_RIVAL_NAME = 6,
   KEY_RIVAL_TIME = 7,
   KEY_CONNECTED = 8,
@@ -32,10 +33,7 @@ enum {
   KEY_MOVING = 16
 };
 
-static char s_segment_name[32];
-static char s_rival_name[32];
 static CommPlanReceivedCallback s_plan_callback;
-static uint32_t s_last_distance;
 
 // Outbound reliability: AppMessage only allows one in-flight send, and
 // app_message_outbox_begin() returns busy if one is pending. Rather than
@@ -153,22 +151,23 @@ static void inbox_received_handler(DictionaryIterator *iterator, void *context) 
 
   Tuple *distance_tuple = dict_find(iterator, KEY_CURRENT_DISTANCE);
   if (distance_tuple && run_state_get() == RUN_ACTIVE) {
-    uint32_t distance = (uint32_t)distance_tuple->value->int32;
-    if (distance >= s_last_distance) {
-      run_state_set_distance(distance);
-      s_last_distance = distance;
-    } else if (s_last_distance - distance > 100) {
-      run_state_set_distance(distance);
-      s_last_distance = distance;
+    // Negative readings are phone-side garbage: ignore them. The run
+    // distance itself only moves via run_session's offset math, which never
+    // goes backwards (clawbacks hold, restarts carry on).
+    int32_t phone_m = distance_tuple->value->int32;
+    if (phone_m >= 0) {
+      run_session_set_phone_distance((uint32_t)phone_m);
     }
     run_window_update();
   }
 
+#if defined(PBL_HEALTH) // no heart rate at all without Health (aplite)
   Tuple *hr_tuple = dict_find(iterator, KEY_HEART_RATE);
   if (hr_tuple && run_state_get() == RUN_ACTIVE) {
     hr_monitor_set_phone_bpm((uint8_t)hr_tuple->value->int32);
     run_window_update();
   }
+#endif
 
   Tuple *plan_tuple = dict_find(iterator, KEY_PLAN_INDEX);
   if (plan_tuple) {
@@ -178,24 +177,11 @@ static void inbox_received_handler(DictionaryIterator *iterator, void *context) 
   Tuple *segment_active_tuple = dict_find(iterator, KEY_SEGMENT_ACTIVE);
   if (segment_active_tuple) {
     if (segment_active_tuple->value->int32 == 1) {
-      Tuple *segment_name_tuple = dict_find(iterator, KEY_SEGMENT_NAME);
       Tuple *rival_name_tuple = dict_find(iterator, KEY_RIVAL_NAME);
-
-      if (segment_name_tuple) {
-        strncpy(s_segment_name, segment_name_tuple->value->cstring,
-                sizeof(s_segment_name) - 1);
-      } else {
-        strncpy(s_segment_name, "Unknown", sizeof(s_segment_name) - 1);
-      }
-
-      if (rival_name_tuple) {
-        strncpy(s_rival_name, rival_name_tuple->value->cstring,
-                sizeof(s_rival_name) - 1);
-      } else {
-        strncpy(s_rival_name, "Rival", sizeof(s_rival_name) - 1);
-      }
-
-      run_window_show_segment_alert(s_segment_name, s_rival_name);
+      // The run window copies the rival text it shows (and fills in a default),
+      // so the message's own string is passed straight through.
+      run_window_show_segment_alert(
+          rival_name_tuple ? rival_name_tuple->value->cstring : NULL);
     } else {
       run_window_hide_segment_alert();
     }
@@ -238,7 +224,6 @@ static void outbox_failed_handler(DictionaryIterator *iterator,
 
 void comm_init(void) {
   s_plan_callback = NULL;
-  s_last_distance = 0;
   s_cmd_head = 0;
   s_cmd_count = 0;
   s_pace_pending = false;
@@ -251,10 +236,11 @@ void comm_init(void) {
   app_message_register_outbox_sent(outbox_sent_handler);
   app_message_register_outbox_failed(outbox_failed_handler);
 
-  // The largest message is a plan: ~190 bytes for 16 steps and a long name,
-  // so aplite (24KB in all) gets by with half the usual inbox.
+  // The largest message is a plan: ~190 bytes for 16 steps and a long name.
+  // aplite (24KB in all) only stores 12-step plans: ~145 bytes with an
+  // 11-letter name, and a ghost/segment alert is ~110, so 192 is enough.
 #if defined(PBL_PLATFORM_APLITE)
-  const int inbox_size = 256;
+  const int inbox_size = 192;
 #else
   const int inbox_size = 512;
 #endif
@@ -265,10 +251,6 @@ void comm_init(void) {
 void comm_deinit(void) { app_message_deregister_callbacks(); }
 
 void comm_send_command(int command) {
-  if (command == CMD_START) {
-    s_last_distance = 0;
-  }
-
   if (s_cmd_count == CMD_QUEUE_MAX) {
     if (s_in_flight == OUTBOX_CMD) {
       return; // head is in flight; can't safely drop it, so drop the new one

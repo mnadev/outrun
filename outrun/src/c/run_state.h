@@ -23,7 +23,6 @@ typedef struct {
   uint32_t distance_meters;     // Total distance (from phone GPS)
   uint32_t avg_pace_sec_per_km; // Average pace
   uint32_t avg_hr_bpm;          // Average heart rate
-  bool escaped;                 // Did we outrun the killer?
 } RunStats;
 
 /**
@@ -79,12 +78,6 @@ const RunStats *run_state_get_stats(void);
  * Update elapsed time (call every second during RUN_ACTIVE).
  */
 void run_state_tick(void);
-
-/**
- * Update distance (called when GPS data arrives).
- * @param meters Distance traveled in meters
- */
-void run_state_add_distance(uint32_t meters);
 
 /**
  * Set total distance from phone GPS snapshot.

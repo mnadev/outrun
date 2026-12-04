@@ -57,19 +57,46 @@ void test_brief_movement_resets_the_stopped_counter(void) {
   TEST_ASSERT_TRUE(auto_pause_tick(&s, false, THRESHOLD));
 }
 
-void test_resumes_on_movement_when_paused(void) {
+static void pause(void) {
   for (int i = 0; i < THRESHOLD; i++) {
     auto_pause_tick(&s, false, THRESHOLD);
   }
+}
+
+void test_resumes_after_two_consecutive_moving_reports(void) {
+  pause();
   TEST_ASSERT_TRUE(s.active);
+  // One lone blip must not resume.
+  TEST_ASSERT_FALSE(auto_pause_on_moving(&s, true));
+  TEST_ASSERT_TRUE(s.active);
+  // The second in a row resumes.
   TEST_ASSERT_TRUE(auto_pause_on_moving(&s, true));
   TEST_ASSERT_FALSE(s.active);
 }
 
-void test_stays_paused_while_still(void) {
-  for (int i = 0; i < THRESHOLD; i++) {
-    auto_pause_tick(&s, false, THRESHOLD);
+void test_isolated_blip_does_not_resume(void) {
+  pause();
+  // moving, still, moving, still... never two in a row: stays paused.
+  for (int i = 0; i < 20; i++) {
+    TEST_ASSERT_FALSE(auto_pause_on_moving(&s, true));
+    TEST_ASSERT_TRUE(s.active);
+    TEST_ASSERT_FALSE(auto_pause_on_moving(&s, false));
+    TEST_ASSERT_TRUE(s.active);
   }
+}
+
+void test_still_resets_the_resume_streak(void) {
+  pause();
+  TEST_ASSERT_FALSE(auto_pause_on_moving(&s, true)); // 1
+  TEST_ASSERT_FALSE(auto_pause_on_moving(&s, false)); // reset
+  TEST_ASSERT_FALSE(auto_pause_on_moving(&s, true)); // 1 again, no resume
+  TEST_ASSERT_TRUE(s.active);
+  TEST_ASSERT_TRUE(auto_pause_on_moving(&s, true)); // 2 resumes
+  TEST_ASSERT_FALSE(s.active);
+}
+
+void test_stays_paused_while_still(void) {
+  pause();
   TEST_ASSERT_FALSE(auto_pause_on_moving(&s, false));
   TEST_ASSERT_TRUE(s.active);
 }
@@ -80,10 +107,9 @@ void test_moving_when_active_runner_is_noop(void) {
 }
 
 void test_reset_clears_state(void) {
-  for (int i = 0; i < THRESHOLD; i++) {
-    auto_pause_tick(&s, false, THRESHOLD);
-  }
+  pause();
   TEST_ASSERT_TRUE(s.active);
+  auto_pause_on_moving(&s, true); // 1 of 2
   auto_pause_reset(&s);
   TEST_ASSERT_FALSE(s.active);
   TEST_ASSERT_EQUAL_UINT16(0, s.stopped_sec);
@@ -96,7 +122,9 @@ int main(void) {
   RUN_TEST(test_pauses_after_threshold_stopped_seconds);
   RUN_TEST(test_does_not_repeat_pause_while_active);
   RUN_TEST(test_brief_movement_resets_the_stopped_counter);
-  RUN_TEST(test_resumes_on_movement_when_paused);
+  RUN_TEST(test_resumes_after_two_consecutive_moving_reports);
+  RUN_TEST(test_isolated_blip_does_not_resume);
+  RUN_TEST(test_still_resets_the_resume_streak);
   RUN_TEST(test_stays_paused_while_still);
   RUN_TEST(test_moving_when_active_runner_is_noop);
   RUN_TEST(test_reset_clears_state);

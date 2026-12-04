@@ -7,12 +7,13 @@
  */
 
 #include "hr_monitor.h"
+
+// Without Pebble Health (aplite) the header's inline stubs stand in.
+#if defined(PBL_HEALTH)
+
 #include <pebble.h>
 #include <time.h>
-
-#if defined(PBL_HEALTH)
 #include "hr_filter.h"
-#endif
 
 static bool s_available;
 // Phone-supplied HR override: when the companion sends HEART_RATE it is injected
@@ -22,7 +23,6 @@ static bool s_available;
 static bool s_phone_hr_active;
 static uint8_t s_phone_bpm;
 
-#if defined(PBL_HEALTH)
 // Median of the last 3 raw readings; the cooked BPM value is a minute-scale
 // average that can be several minutes old.
 static HrFilter s_filter;
@@ -41,43 +41,33 @@ static void hr_handler(HealthEventType event, void *context) {
     hr_filter_add(&s_filter, (uint8_t)bpm, (uint32_t)time(NULL));
   }
 }
-#endif
 
 void hr_monitor_init(void) {
   s_phone_hr_active = false;
   s_phone_bpm = 0;
   s_available = false;
-
-#if defined(PBL_HEALTH)
   hr_filter_reset(&s_filter);
   if (health_service_events_subscribe(hr_handler, NULL)) {
     s_available = true;
   }
-#endif
 }
 
 void hr_monitor_deinit(void) {
   hr_monitor_stop();
-#if defined(PBL_HEALTH)
   health_service_events_unsubscribe();
-#endif
 }
 
 void hr_monitor_start(void) {
-#if defined(PBL_HEALTH)
   // Fresh window: a pre-pause reading must not survive the pause.
   hr_filter_reset(&s_filter);
   if (s_available) {
     health_service_set_heart_rate_sample_period(1);
   }
-#endif
 }
 
 void hr_monitor_stop(void) {
-#if defined(PBL_HEALTH)
   health_service_set_heart_rate_sample_period(0);
   hr_filter_reset(&s_filter);
-#endif
   // Drop the phone-supplied HR override so a stale value can't keep shadowing
   // the real sensor across runs. The next phone HR message re-arms it.
   s_phone_hr_active = false;
@@ -90,11 +80,7 @@ uint8_t hr_monitor_get_bpm(void) {
   if (s_phone_hr_active && s_phone_bpm > 0) {
     return s_phone_bpm;
   }
-#if defined(PBL_HEALTH)
   return hr_filter_current(&s_filter, (uint32_t)time(NULL));
-#else
-  return 0;
-#endif
 }
 
 void hr_monitor_set_phone_bpm(uint8_t bpm) {
@@ -103,3 +89,5 @@ void hr_monitor_set_phone_bpm(uint8_t bpm) {
     s_phone_bpm = bpm;
   }
 }
+
+#endif // PBL_HEALTH

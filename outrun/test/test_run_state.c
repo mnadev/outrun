@@ -82,7 +82,7 @@ void test_reset_from_complete(void) {
 
 // Test statistics
 void test_stats_reset_on_start(void) {
-  run_state_add_distance(1000);
+  run_state_set_distance(1000);
   run_state_tick();
   run_state_start(); // Should reset stats
 
@@ -116,11 +116,10 @@ void test_tick_does_not_increment_when_paused(void) {
   TEST_ASSERT_EQUAL(1, run_state_get_stats()->elapsed_seconds);
 }
 
-void test_add_distance_accumulates(void) {
-  run_state_add_distance(100);
-  run_state_add_distance(200);
-  run_state_add_distance(300);
-
+void test_set_distance_sets_total(void) {
+  run_state_set_distance(100);
+  TEST_ASSERT_EQUAL(100, run_state_get_stats()->distance_meters);
+  run_state_set_distance(600);
   TEST_ASSERT_EQUAL(600, run_state_get_stats()->distance_meters);
 }
 
@@ -189,7 +188,7 @@ void test_avg_pace_uses_clamped_elapsed(void) {
 
 void test_avg_pace_calculated_correctly(void) {
   run_state_start();
-  run_state_add_distance(1000);
+  run_state_set_distance(1000);
 
   for (int i = 0; i < 300; i++) {
     mock_watch_advance(1);
@@ -221,7 +220,7 @@ int main(void) {
   RUN_TEST(test_stats_reset_on_start);
   RUN_TEST(test_tick_increments_elapsed_when_active);
   RUN_TEST(test_tick_does_not_increment_when_paused);
-  RUN_TEST(test_add_distance_accumulates);
+  RUN_TEST(test_set_distance_sets_total);
   RUN_TEST(test_forward_clock_jump_counts_one_second);
   RUN_TEST(test_backward_clock_jump_counts_one_second);
   RUN_TEST(test_pause_resume_excludes_paused_time);

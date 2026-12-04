@@ -9,6 +9,10 @@
 
 #define ALERT_DEBOUNCE_SEC 5
 #define ALERT_REPEAT_SEC 20
+// A pending alert only clears once back inside the band by this margin, so a
+// wobble at the edge doesn't flap between buzzing and silence.
+#define ALERT_PACE_HYSTERESIS_SEC 3
+#define ALERT_HR_HYSTERESIS_BPM 2
 
 typedef enum {
   ALERT_NONE = 0,

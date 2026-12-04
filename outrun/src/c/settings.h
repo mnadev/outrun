@@ -78,6 +78,13 @@ int32_t settings_pace_from_display(int32_t display_pace);
  */
 int32_t settings_pace_step_to_sec_per_km(int32_t display_step_sec);
 
+/**
+ * Step a sec/km target pace by direction * PACE_ADJUST_STEP_SEC of DISPLAYED
+ * pace (convert, step, convert back with rounding), so UP/DOWN moves the shown
+ * pace by exactly one step in either unit.
+ */
+int32_t settings_step_target_pace(int32_t pace_sec_per_km, int direction);
+
 /** Format pace into buffer as m:ss per current unit. */
 void settings_format_pace(char *buffer, size_t size, int32_t pace_sec_per_km);
 

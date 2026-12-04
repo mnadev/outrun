@@ -19,6 +19,10 @@
 #define PLAN_EASY 0
 #define PLAN_TEMPO 1
 
+// Phone distance integral, kept consistent with the fed pace like the real
+// phone (pace and distance arrive together).
+static double s_test_dist;
+
 void setUp(void) {
   persist_stub_reset();
   mock_watch_reset();
@@ -30,6 +34,7 @@ void setUp(void) {
   pace_engine_init(settings_get()->target_pace_sec_per_km);
   run_state_init();
   run_session_init();
+  s_test_dist = 0;
 }
 
 void tearDown(void) {}
@@ -39,6 +44,8 @@ static void second(int32_t pace) {
   mock_watch_advance(1);
   run_state_tick();
   if (pace > 0) {
+    s_test_dist += 1000.0 / pace;
+    run_state_set_distance((uint32_t)s_test_dist);
     pace_engine_update(pace, run_state_get_stats()->elapsed_seconds);
   }
   run_session_tick();
@@ -48,6 +55,31 @@ static void seconds(int n, int32_t pace) {
   for (int i = 0; i < n; i++) {
     second(pace);
   }
+}
+
+// One second with an explicit phone distance (the phone's cumulative GPS
+// meters), delivered the way comm.c's inbox handler delivers it: pace first,
+// then distance, then the tick.
+static void feed_phone(uint32_t phone_m, int32_t pace) {
+  mock_watch_advance(1);
+  run_state_tick();
+  if (pace > 0) {
+    pace_engine_update(pace, run_state_get_stats()->elapsed_seconds);
+  }
+  run_session_set_phone_distance(phone_m);
+  run_session_tick();
+}
+
+// Feed `n` seconds on the 5:00/km target: the phone gains 10 m every 3 s, so
+// pace and distance stay consistent like the real phone. Returns the phone
+// distance after the last second.
+static uint32_t feed_on_target(uint32_t phone_m, int n) {
+  for (int i = 1; i <= n; i++) {
+    int r = i % 3;
+    phone_m += (uint32_t)(r == 0 ? 4 : 3); // 3, 3, 4: 10 m every 3 s
+    feed_phone(phone_m, 300);
+  }
+  return phone_m;
 }
 
 static bool last_pattern_is(HapticEvent event) {
@@ -148,9 +180,26 @@ void test_auto_pause_and_resume_buzz(void) {
   TEST_ASSERT_TRUE(run_session_is_auto_paused());
   TEST_ASSERT_TRUE(last_pattern_is(HAPTIC_RUN_PAUSED));
 
+  // Resume needs two consecutive moving reports: one blip is not enough.
+  run_session_set_moving(true);
+  TEST_ASSERT_EQUAL(RUN_PAUSED, run_state_get());
   run_session_set_moving(true);
   TEST_ASSERT_EQUAL(RUN_ACTIVE, run_state_get());
   TEST_ASSERT_TRUE(last_pattern_is(HAPTIC_RUN_RESUMED));
+}
+
+void test_isolated_blip_does_not_resume_run(void) {
+  run_session_prepare_quick();
+  run_session_start_quick();
+  run_session_set_moving(false);
+  seconds(10, 0);
+  TEST_ASSERT_TRUE(run_session_is_auto_paused());
+
+  run_session_set_moving(true); // blip
+  run_session_set_moving(false); // still: streak resets
+  run_session_set_moving(true); // blip again, still no resume
+  TEST_ASSERT_EQUAL(RUN_PAUSED, run_state_get());
+  TEST_ASSERT_TRUE(run_session_is_auto_paused());
 }
 
 void test_pausing_during_auto_pause_holds_the_pause(void) {
@@ -222,6 +271,86 @@ void test_finishing_a_plan_stops_the_run_and_buzzes(void) {
   TEST_ASSERT_TRUE(last_pattern_is(HAPTIC_PLAN_COMPLETE));
 }
 
+// --- Phone restarts and clawbacks --------------------------------------------
+
+// Two distance steps at a 5:00-5:30 target: 300 m, then 1000 m. Packs as
+// RUN label + DISTANCE end + PACE target (flags 0x0D).
+static const uint8_t s_restart_plan[] = {
+  0x0D, 0x2C, 0x01, 0x2C, 0x01, 0x4A, 0x01,
+  0x0D, 0xE8, 0x03, 0x2C, 0x01, 0x4A, 0x01,
+};
+
+void test_phone_restart_mid_plan_keeps_the_run(void) {
+  TEST_ASSERT_TRUE(plan_store_add(3, "Restart", 2, s_restart_plan,
+                                  sizeof(s_restart_plan)));
+  run_session_prepare_planned(3);
+  TEST_ASSERT_TRUE(run_session_start_planned(3));
+
+  (void)feed_on_target(0, 96); // 320 m, segment 2 started at 300
+  feed_phone(321, 300);
+  TEST_ASSERT_EQUAL_UINT8(1, run_session_get_progress()->segment_index);
+  TEST_ASSERT_EQUAL_UINT32(321, run_state_get_stats()->distance_meters);
+
+  // The phone app restarts and counts from ~0 again: the run carries on from
+  // 321 m instead of wrapping the segment math and completing the plan.
+  run_session_set_phone_distance(10);
+  mock_watch_advance(1);
+  run_state_tick();
+  run_session_tick();
+  TEST_ASSERT_EQUAL_UINT32(321, run_state_get_stats()->distance_meters);
+  TEST_ASSERT_EQUAL(RUN_ACTIVE, run_state_get());
+  TEST_ASSERT_EQUAL_UINT8(1, run_session_get_progress()->segment_index);
+  TEST_ASSERT_FALSE(run_session_get_progress()->completed);
+
+  // The phone re-counts at running rate: the run grows with it, no completion.
+  (void)feed_on_target(10, 15); // phone 60 m, run 311 + 60
+  TEST_ASSERT_EQUAL_UINT32(371, run_state_get_stats()->distance_meters);
+  TEST_ASSERT_EQUAL_UINT8(1, run_session_get_progress()->segment_index);
+  TEST_ASSERT_FALSE(run_session_get_progress()->completed);
+  TEST_ASSERT_EQUAL(RUN_ACTIVE, run_state_get());
+}
+
+void test_phone_restart_early_holds_then_recounts(void) {
+  run_session_prepare_quick();
+  TEST_ASSERT_TRUE(run_session_start_quick());
+
+  (void)feed_on_target(0, 15); // 50 m on target
+  int32_t lead_before = pace_engine_get_data()->distance_from_killer;
+  TEST_ASSERT_EQUAL_UINT32(50, run_state_get_stats()->distance_meters);
+
+  // Phone restart back to 0: the run holds at 50 m...
+  run_session_set_phone_distance(0);
+  TEST_ASSERT_EQUAL_UINT32(50, run_state_get_stats()->distance_meters);
+
+  // ...and while the phone re-counts, the stalker gains nothing extra: pace
+  // and distance stay consistent, so the lead holds.
+  (void)feed_on_target(0, 15);
+  TEST_ASSERT_EQUAL_UINT32(100, run_state_get_stats()->distance_meters);
+  TEST_ASSERT_INT_WITHIN(5, lead_before,
+                         pace_engine_get_data()->distance_from_killer);
+}
+
+void test_phone_clawback_holds_then_resumes(void) {
+  run_session_prepare_quick();
+  TEST_ASSERT_TRUE(run_session_start_quick());
+
+  (void)feed_on_target(0, 30); // 100 m
+  TEST_ASSERT_EQUAL_UINT32(100, run_state_get_stats()->distance_meters);
+
+  // A 10 m clawback (the phone reverted a provisional credit): hold until
+  // the phone climbs back, then carry on.
+  feed_phone(90, 300);
+  TEST_ASSERT_EQUAL_UINT32(100, run_state_get_stats()->distance_meters);
+  for (uint32_t p = 91; p <= 99; p++) {
+    feed_phone(p, 300);
+  }
+  TEST_ASSERT_EQUAL_UINT32(100, run_state_get_stats()->distance_meters);
+  feed_phone(100, 300);
+  TEST_ASSERT_EQUAL_UINT32(100, run_state_get_stats()->distance_meters);
+  feed_phone(101, 300);
+  TEST_ASSERT_EQUAL_UINT32(101, run_state_get_stats()->distance_meters);
+}
+
 int main(void) {
   UNITY_BEGIN();
   RUN_TEST(test_ready_screen_shows_the_saved_target);
@@ -233,11 +362,15 @@ int main(void) {
   RUN_TEST(test_getting_caught_buzzes_once);
   RUN_TEST(test_manual_pause_and_resume_tell_the_phone_and_buzz);
   RUN_TEST(test_auto_pause_and_resume_buzz);
+  RUN_TEST(test_isolated_blip_does_not_resume_run);
   RUN_TEST(test_pausing_during_auto_pause_holds_the_pause);
   RUN_TEST(test_plan_ready_screen_does_not_start_the_run);
   RUN_TEST(test_backing_out_of_a_plan_leaves_a_quick_run);
   RUN_TEST(test_warmup_without_a_target_does_not_chase);
   RUN_TEST(test_pace_step_chases);
   RUN_TEST(test_finishing_a_plan_stops_the_run_and_buzzes);
+  RUN_TEST(test_phone_restart_mid_plan_keeps_the_run);
+  RUN_TEST(test_phone_restart_early_holds_then_recounts);
+  RUN_TEST(test_phone_clawback_holds_then_resumes);
   return UNITY_END();
 }

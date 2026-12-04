@@ -14,6 +14,10 @@
 
 // Auto-pause after this many consecutive stopped seconds (phone-reported).
 #define AUTO_PAUSE_STOPPED_SEC 5
+// A phone drop of at most this many meters is a probation clawback (the phone
+// took back a provisional credit of at most ~15 m): hold the run until the
+// phone catches up. A bigger drop is an app restart counting from 0 again.
+#define PHONE_CLAWBACK_M 20
 
 static SessionType s_session_type;
 static uint8_t s_pending_plan_index;
@@ -26,6 +30,10 @@ static AutoPauseState s_auto_pause;
 // Latest movement state reported by the phone. Defaults to moving so a run with
 // no movement feed (offline / older phone) never auto-pauses.
 static bool s_moving = true;
+// Phone distance mapping: run = offset + phone, so the run never goes
+// backwards. peak is the highest phone reading under this offset.
+static uint32_t s_phone_offset;
+static uint32_t s_phone_peak;
 
 static void apply_segment_targets(const PlanSegment *segment) {
   if (!segment) {
@@ -81,6 +89,8 @@ static void begin_run(void) {
   hr_stats_reset(&s_hr_stats);
   auto_pause_reset(&s_auto_pause);
   s_moving = true;
+  s_phone_offset = 0;
+  s_phone_peak = 0;
   watch_heart_rate_start();
   comm_send_command(CMD_START);
   // The phone uses the target for the run it saves; keep it in step.
@@ -97,6 +107,8 @@ void run_session_init(void) {
   hr_stats_reset(&s_hr_stats);
   auto_pause_init(&s_auto_pause);
   s_moving = true;
+  s_phone_offset = 0;
+  s_phone_peak = 0;
 }
 
 void run_session_prepare_quick(void) {
@@ -183,6 +195,7 @@ void run_session_resume(void) {
   }
   watch_heart_rate_start();
   run_session_reset_auto_pause(); // manual resume clears any auto-pause
+  pace_engine_rebase();
   comm_send_command(CMD_RESUME);
   feedback_fire(HAPTIC_RUN_RESUMED);
 }
@@ -195,6 +208,7 @@ void run_session_set_moving(bool moving) {
   s_moving = moving;
   if (auto_pause_on_moving(&s_auto_pause, moving)) {
     run_state_resume();
+    pace_engine_rebase();
     watch_heart_rate_start();
     feedback_fire(HAPTIC_RUN_RESUMED);
   }
@@ -207,6 +221,28 @@ bool run_session_is_auto_paused(void) { return s_auto_pause.active; }
 void run_session_reset_auto_pause(void) {
   auto_pause_reset(&s_auto_pause);
   s_moving = true;
+}
+
+// The phone's cumulative meters only grow, except a probation clawback (at
+// most ~15 m, when the phone reverts a false moving entry) and an app
+// restart (which counts from 0 again). The run is offset + phone so it never
+// goes backwards: a clawback-sized drop holds until the phone catches up
+// (the credit gets paid back), a bigger drop re-anchors the offset so the
+// run carries on from where it was, and the restart gap costs nothing.
+void run_session_set_phone_distance(uint32_t phone_m) {
+  // (A restart within PHONE_CLAWBACK_M of the peak, i.e. in a run's first
+  // ~20 m, reads as a clawback: it holds briefly instead of rebasing.)
+  if (phone_m < s_phone_peak && s_phone_peak - phone_m > PHONE_CLAWBACK_M) {
+    // Restart: fold the run so far (offset + peak) into the offset.
+    s_phone_offset += s_phone_peak - phone_m;
+    s_phone_peak = phone_m;
+    pace_engine_rebase();
+  }
+  if (phone_m >= s_phone_peak) {
+    s_phone_peak = phone_m;
+    run_state_set_distance(s_phone_offset + phone_m);
+  }
+  // Otherwise a clawback: hold; the phone pays the credit back as it climbs.
 }
 
 void run_session_on_segment_change(void) {
@@ -241,6 +277,9 @@ void run_session_tick(void) {
 
   if (s_session_type == SESSION_PLANNED && s_plan_progress.active) {
     uint32_t seg_elapsed = now - s_segment_start_elapsed;
+    // The run distance never goes backwards (the phone feed holds or carries
+    // on across clawbacks and restarts), and segment starts are snapshots of
+    // it, so this subtraction can't wrap.
     uint32_t seg_distance = stats->distance_meters - s_segment_start_distance;
 
     uint8_t before = s_plan_progress.segment_index;
@@ -262,13 +301,15 @@ void run_session_tick(void) {
   }
 
   // The stalker only runs when there's a pace to hold, and only on live pace.
-  if (pace_engine_advance(now, run_session_has_pace_target())) {
+  if (pace_engine_advance(now, run_session_has_pace_target(),
+                          stats->distance_meters)) {
     feedback_fire(HAPTIC_CAUGHT);
   }
 
   bool fresh = pace_engine_is_fresh(now);
   AlertInput input;
-  build_alert_input(&input, fresh ? pace_engine_get_data()->current_pace_sec_per_km : 0);
+  // Alerts and state follow the smoothed pace; the hero keeps the raw pace.
+  build_alert_input(&input, fresh ? pace_engine_smoothed_pace() : 0);
 
   AlertType alert = alert_engine_tick(&s_alert_state, &input);
   if (alert != ALERT_NONE) {

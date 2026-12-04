@@ -140,6 +140,32 @@ void test_pace_step_mi_moves_display_by_about_one_step(void) {
   TEST_ASSERT_INT_WITHIN(2, PACE_ADJUST_STEP_SEC, after - before);
 }
 
+void test_step_target_pace_km_moves_display_exactly(void) {
+  settings_init();
+  settings_set_units(UNITS_KM);
+  int32_t stepped = settings_step_target_pace(300, +1);
+  TEST_ASSERT_EQUAL_INT32(315, stepped);
+  TEST_ASSERT_EQUAL_INT32(15, settings_display_pace(stepped) -
+                                    settings_display_pace(300));
+  stepped = settings_step_target_pace(300, -1);
+  TEST_ASSERT_EQUAL_INT32(285, stepped);
+  TEST_ASSERT_EQUAL_INT32(-15, settings_display_pace(stepped) -
+                                     settings_display_pace(300));
+}
+
+void test_step_target_pace_mi_moves_display_exactly(void) {
+  settings_init();
+  settings_set_units(UNITS_MI);
+  // 300 up is reachable: 8:02 -> 8:17 exactly.
+  int32_t up = settings_step_target_pace(300, +1);
+  TEST_ASSERT_EQUAL_INT32(15, settings_display_pace(up) - settings_display_pace(300));
+  // Down from the stepped value returns (no drift like the old 9s/km step).
+  TEST_ASSERT_EQUAL_INT32(300, settings_step_target_pace(up, -1));
+  // A pace whose -15 display is reachable moves down by exactly 15.
+  int32_t down = settings_step_target_pace(360, -1);
+  TEST_ASSERT_EQUAL_INT32(-15, settings_display_pace(down) - settings_display_pace(360));
+}
+
 // --- Run-screen formatting ---------------------------------------------------
 
 void test_precise_distance_in_km_shows_hundredths(void) {
@@ -188,5 +214,7 @@ int main(void) {
   RUN_TEST(test_pace_step_km_is_full_seconds);
   RUN_TEST(test_pace_step_mi_is_smaller_and_symmetric);
   RUN_TEST(test_pace_step_mi_moves_display_by_about_one_step);
+  RUN_TEST(test_step_target_pace_km_moves_display_exactly);
+  RUN_TEST(test_step_target_pace_mi_moves_display_exactly);
   return UNITY_END();
 }

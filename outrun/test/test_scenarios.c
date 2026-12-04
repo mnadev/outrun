@@ -4,7 +4,7 @@
  * Drives the REAL orchestration the way the run window does, once per
  * simulated second: advance the mock clock 1 s, feed the inputs the phone
  * would have sent (run_session_set_moving, pace_engine_update,
- * run_state_set_distance), then run_state_tick() and run_session_tick().
+ * run_session_set_phone_distance), then run_state_tick() and run_session_tick().
  * Pace alerts and catches are counted from what the mock watch played.
  *
  * The phone side is a seeded synthetic stream (LCG + Box-Muller): pace from
@@ -40,12 +40,6 @@
 #include "support/persist_stub.h"
 #include "unity/unity.h"
 
-#ifdef SCENARIOS_CHECK_TARGETS
-#define PHASE3_TARGET(msg) ((void)0)
-#else
-#define PHASE3_TARGET(msg) TEST_IGNORE_MESSAGE(msg)
-#endif
-
 #define TARGET_PACE 300 // 5:00/km, the default saved target
 #define PI 3.141592653589793
 
@@ -75,30 +69,25 @@ static double s_phone_dist; // phone's cumulative distance: integral of the
                             // measured (noisy) speed samples, meters
 static double s_dist_bias;  // optional per-scenario scale bias (fraction);
                             // scenarios assign after stream_reset (0 = none)
-static uint32_t s_last_sent_dist; // last phone distance the watch accepted
 
 static void stream_reset(double start_v, uint32_t seed) {
   rng_seed(seed);
   s_smooth = start_v; // steady-state start: no phone warm-up transient
   s_phone_dist = 0;
   s_dist_bias = 0;
-  s_last_sent_dist = 0; // like comm.c's s_last_distance on CMD_START
 }
 
 /**
- * Feed a whole-meter phone distance to the watch. Mirrors comm.c's
- * inbox_received_handler KEY_CURRENT_DISTANCE guard: accepted only while
- * RUN_ACTIVE; taken when it advances, or when it drops by more than 100 m
- * (a rebase); small backslides are ignored.
+ * Feed a whole-meter phone distance to the watch. Goes through the real
+ * run_session acceptance (offset math: holds clawbacks, carries on across
+ * restarts), like comm.c's inbox handler delivers it. Accepted only while
+ * RUN_ACTIVE.
  */
 static void feed_distance(uint32_t d) {
   if (run_state_get() != RUN_ACTIVE) {
     return;
   }
-  if (d >= s_last_sent_dist || s_last_sent_dist - d > 100) {
-    run_state_set_distance(d);
-    s_last_sent_dist = d;
-  }
+  run_session_set_phone_distance(d);
 }
 
 /**
@@ -304,13 +293,12 @@ void test_scenario_genuine_restart_resumes(void) {
   TEST_ASSERT_LESS_OR_EQUAL_INT32(2, resume_delay);
 }
 
-// --- Phase 3 targets (ignored today; assertions are final) -------------------
+// --- Phase 3 targets -----------------------------------------------------------
 
 // P1: 9 s/km slow for 10 km at low noise: inside today's +-10 s/km dead band
 // the lead never moves, so this never catches. Phase 3 must catch by ~3.3 km
 // (100 m head start / ~0.097 m/s shortfall).
 void test_phase3_slight_shortfall_catches(void) {
-  PHASE3_TARGET("Phase 3 target: 9 s/km shortfall must catch by ~3.3 km");
   stream_reset(1000.0 / 309, 13);
   start_quick_run();
   int catch_second = -1;
@@ -338,7 +326,6 @@ void test_phase3_slight_shortfall_catches(void) {
 // P2: on target with city-like noise (~15 s/km): Phase 3 must stay nearly
 // silent (<= 1 alert per 30 min) and never catch.
 void test_phase3_city_noise_stays_quiet(void) {
-  PHASE3_TARGET("Phase 3 target: city noise must stay nearly silent");
   stream_reset(1000.0 / TARGET_PACE, 17);
   start_quick_run();
   for (int t = 0; t < 1800; t++) {
@@ -354,7 +341,6 @@ void test_phase3_city_noise_stays_quiet(void) {
 // (The old 30%-i.i.d. version is impossible under Phase 3's "resume after 2
 // consecutive moving reports": paired blips happen almost surely.)
 void test_phase3_isolated_blips_do_not_resume(void) {
-  PHASE3_TARGET("Phase 3 target: isolated moving blips must not auto-resume");
   stream_reset(1000.0 / TARGET_PACE, 23);
   start_quick_run();
   // Settle in, then stop: no pace reports while still, distance frozen.
@@ -378,6 +364,86 @@ void test_phase3_isolated_blips_do_not_resume(void) {
   TEST_ASSERT_EQUAL_INT32(RUN_PAUSED, run_state_get());
 }
 
+void test_scenario_resume_after_gps_restart_costs_nothing(void) {
+  // A manual pause stops the phone's GPS, so after the resume its first fix
+  // lags the run clock. That restart must not hand the stalker free meters:
+  // an on-target runner keeps the lead across the pause.
+  stream_reset(1000.0 / TARGET_PACE, 47);
+  start_quick_run();
+  for (int t = 0; t < 120; t++) {
+    sim_second(true, 1000.0 / TARGET_PACE, 0.055, 0, true, true);
+  }
+  int32_t before = pace_engine_get_data()->distance_from_killer;
+  run_session_pause();
+  for (int t = 0; t < 20; t++) { // paused: no GPS, the run clock stands still
+    mock_watch_advance(1);
+    run_state_tick();
+    run_session_tick();
+  }
+  run_session_resume();
+  for (int t = 0; t < 6; t++) { // GPS restarting: nothing arrives, nothing measured
+    mock_watch_advance(1);
+    run_state_tick();
+    run_session_tick();
+  }
+  for (int t = 0; t < 60; t++) {
+    sim_second(true, 1000.0 / TARGET_PACE, 0.055, 0, true, true);
+  }
+  TEST_ASSERT_EQUAL_UINT32(0, catch_count());
+  TEST_ASSERT_INT_WITHIN(4, before, pace_engine_get_data()->distance_from_killer);
+}
+
+void test_scenario_late_gps_lock_costs_nothing(void) {
+  // GPS locks 45 s after the start: no messages before, and the phone's
+  // distance starts at the lock. The pre-lock period must cost nothing.
+  stream_reset(1000.0 / TARGET_PACE, 41);
+  start_quick_run();
+  for (int t = 0; t < 45; t++) {
+    mock_watch_advance(1);
+    run_state_tick();
+    run_session_tick();
+  }
+  TEST_ASSERT_EQUAL_INT32(KILLER_START_LEAD_M,
+                          pace_engine_get_data()->distance_from_killer);
+  // On target from the lock: no catch, lead stays near the head start.
+  for (int t = 0; t < 300; t++) {
+    sim_second(true, 1000.0 / TARGET_PACE, 0.055, 0, true, true);
+  }
+  TEST_ASSERT_EQUAL_UINT32(0, catch_count());
+  int32_t lead = pace_engine_get_data()->distance_from_killer;
+  TEST_ASSERT_GREATER_OR_EQUAL_INT32(90, lead);
+  TEST_ASSERT_LESS_OR_EQUAL_INT32(110, lead);
+}
+
+void test_scenario_short_gap_near_catch_holds(void) {
+  // Slightly slow until the lead is thin (~15 m).
+  stream_reset(1000.0 / 330, 43);
+  start_quick_run();
+  int t = 0;
+  while (pace_engine_get_data()->distance_from_killer > 15 && t < 600) {
+    sim_second(true, 1000.0 / 330, 0.02, 0, true, true);
+    t++;
+  }
+  int32_t thin = pace_engine_get_data()->distance_from_killer;
+  TEST_ASSERT_LESS_OR_EQUAL_INT32(20, thin);
+  TEST_ASSERT_GREATER_OR_EQUAL_INT32(5, thin);
+  // 8 s with no messages (the phone's distance keeps the straight line
+  // across it): the shown lead holds and the stalker cannot catch mid-gap.
+  uint32_t catches_before = catch_count();
+  for (int g = 0; g < 8; g++) {
+    sim_second(false, 1000.0 / 330, 0.02, 0, false, true);
+    TEST_ASSERT_EQUAL_UINT32(catches_before, catch_count());
+    TEST_ASSERT_EQUAL_INT32(thin, pace_engine_get_data()->distance_from_killer);
+  }
+  // Recovery: still no catch; the gap was charged against the distance.
+  for (int r = 0; r < 10; r++) {
+    sim_second(true, 1000.0 / 330, 0.02, 0, true, true);
+  }
+  TEST_ASSERT_EQUAL_UINT32(catches_before, catch_count());
+  TEST_ASSERT_TRUE(pace_engine_get_data()->distance_from_killer > 0);
+  TEST_ASSERT_TRUE(pace_engine_get_data()->distance_from_killer < thin);
+}
+
 int main(void) {
   UNITY_BEGIN();
   RUN_TEST(test_scenario_on_target_stays_quiet);
@@ -386,6 +452,9 @@ int main(void) {
   RUN_TEST(test_scenario_stop_pauses_and_resumes);
   RUN_TEST(test_scenario_midrun_slowdown_alerts_promptly);
   RUN_TEST(test_scenario_genuine_restart_resumes);
+  RUN_TEST(test_scenario_resume_after_gps_restart_costs_nothing);
+  RUN_TEST(test_scenario_late_gps_lock_costs_nothing);
+  RUN_TEST(test_scenario_short_gap_near_catch_holds);
   RUN_TEST(test_phase3_slight_shortfall_catches);
   RUN_TEST(test_phase3_city_noise_stays_quiet);
   RUN_TEST(test_phase3_isolated_blips_do_not_resume);

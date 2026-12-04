@@ -52,6 +52,12 @@ bool run_session_has_pace_target(void);
 
 /** Phone-reported movement state, used for GPS auto-pause/resume. */
 void run_session_set_moving(bool moving);
+/**
+ * Phone distance feed: the phone's cumulative GPS meters. The run distance
+ * never goes backwards: run = offset + phone, where a small drop holds
+ * (clawback) and a big drop re-anchors the offset (phone restart).
+ */
+void run_session_set_phone_distance(uint32_t phone_m);
 /** True while the run is paused by auto-pause (vs. a manual pause). */
 bool run_session_is_auto_paused(void);
 /** Clear auto-pause bookkeeping on a manual pause/resume/stop. */

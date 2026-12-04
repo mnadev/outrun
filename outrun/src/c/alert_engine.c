@@ -36,6 +36,25 @@ AlertType alert_engine_check(const AlertInput *input) {
 AlertType alert_engine_tick(AlertState *state, const AlertInput *input) {
   AlertType instant = alert_engine_check(input);
 
+  if (instant == ALERT_NONE && state->pending_alert != ALERT_NONE) {
+    // Inside the band: only clear once back inside by the margin, so a
+    // wobble at the edge doesn't flap. Re-check with narrowed bands; a
+    // stale input (pace 0 / HR unavailable) clears at once.
+    AlertInput narrow = *input;
+    narrow.pace_lo_sec_per_km += ALERT_PACE_HYSTERESIS_SEC;
+    narrow.pace_hi_sec_per_km -= ALERT_PACE_HYSTERESIS_SEC;
+    narrow.hr_lo += ALERT_HR_HYSTERESIS_BPM;
+    narrow.hr_hi -= ALERT_HR_HYSTERESIS_BPM;
+    // A band narrower than the margins would invert and never clear: then
+    // there's no hysteresis, just the band.
+    if (narrow.pace_lo_sec_per_km <= narrow.pace_hi_sec_per_km &&
+        narrow.hr_lo <= narrow.hr_hi &&
+        alert_engine_check(&narrow) == state->pending_alert) {
+      // Within the margin: still out of band.
+      instant = state->pending_alert;
+    }
+  }
+
   if (instant == ALERT_NONE) {
     state->pending_alert = ALERT_NONE;
     state->out_of_band_seconds = 0;

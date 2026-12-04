@@ -9,16 +9,17 @@
 #include <stdint.h>
 
 #if defined(PBL_PLATFORM_APLITE)
-// aplite has 24KB in all: room for the phone's four plans (the longest,
-// Intervals, has 12 steps) with a slot to spare.
-#define MAX_PLANS 5
+// aplite has 24KB in all. The phone sends exactly 4 presets, so 4 slots, and
+// their names are at most 11 letters ("Zone 2 Base"), so 15 + NUL.
+#define MAX_PLANS 4
 #define MAX_SEGMENTS 12
+#define PLAN_NAME_MAX 16
 #else
 #define MAX_PLANS 8
 #define MAX_SEGMENTS 16
+#define PLAN_NAME_MAX 24
 #endif
 #define SEGMENT_PACKED_SIZE 7
-#define PLAN_NAME_MAX 24
 
 typedef enum {
   SEG_LABEL_WARMUP = 0,

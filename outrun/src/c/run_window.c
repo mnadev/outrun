@@ -43,6 +43,16 @@ static char s_plan_name[PLAN_NAME_MAX];
 
 typedef enum { HB_OFF, HB_SOFT, HB_RAPID } HbMode;
 static HbMode s_hb_mode;
+#if !defined(PBL_PLATFORM_APLITE)
+// The mode we're waiting to enter, and the run time it first appeared. A mode
+// switch only happens after the want has held for HB_HOLD_SEC of run time, so
+// a noisy pace at the edge doesn't flap the heartbeat. Compiled out on
+// aplite (immediate switching) to save RAM; the hold is UI polish, no host
+// test covers it.
+#define HB_HOLD_SEC 3
+static HbMode s_hb_hold_want;
+static uint32_t s_hb_hold_since;
+#endif
 
 static AppTimer *s_pulse_timer;
 static bool s_pulse_dim; // in the pulse's dark half
@@ -749,6 +759,8 @@ static void update_heartbeat(const RunView *v) {
       want = HB_SOFT;
     }
   }
+#if defined(PBL_PLATFORM_APLITE)
+  // aplite: immediate switching (no hold) to save RAM.
   if (want == s_hb_mode) {
     return;
   }
@@ -758,6 +770,31 @@ static void update_heartbeat(const RunView *v) {
   } else {
     haptic_start_heartbeat(want == HB_RAPID);
   }
+#else
+  uint32_t now = v->stats->elapsed_seconds;
+  if (want == HB_OFF) {
+    // Off is immediate: a pause, plan step or GPS loss silences it at once.
+    s_hb_hold_want = HB_OFF;
+    if (want != s_hb_mode) {
+      s_hb_mode = want;
+      haptic_stop_heartbeat();
+    }
+    return;
+  }
+  if (want == s_hb_mode) {
+    s_hb_hold_want = want;
+    return;
+  }
+  if (want != s_hb_hold_want || now < s_hb_hold_since) {
+    s_hb_hold_want = want;
+    s_hb_hold_since = now;
+    return;
+  }
+  if (now - s_hb_hold_since >= HB_HOLD_SEC) {
+    s_hb_mode = want;
+    haptic_start_heartbeat(want == HB_RAPID);
+  }
+#endif
 }
 
 static void pulse_timer_callback(void *data) {
@@ -824,8 +861,7 @@ void run_window_show_summary(void) {
   run_window_update();
 }
 
-void run_window_show_segment_alert(const char *segment_name, const char *rival_name) {
-  (void)segment_name;
+void run_window_show_segment_alert(const char *rival_name) {
   bool was_active = s_rival_active;
   s_rival_active = true;
   // The phone sends display-ready text ("vs Your PR", "ghost +12m").
@@ -942,8 +978,12 @@ static void adjust_target(int direction) {
   if (run_session_is_planned() || run_state_get() == RUN_COMPLETE) {
     return;
   }
-  int32_t step = settings_pace_step_to_sec_per_km(direction * PACE_ADJUST_STEP_SEC);
-  pace_engine_adjust_target(step);
+  // Step the displayed pace, so UP/DOWN moves the shown number by exactly one
+  // step in either unit.
+  int32_t stepped =
+      settings_step_target_pace(pace_engine_get_data()->target_pace_sec_per_km,
+                                direction);
+  pace_engine_set_target(stepped);
   int32_t target = pace_engine_get_data()->target_pace_sec_per_km;
   if (run_state_get() == RUN_IDLE) {
     // Picking today's pace on the ready screen keeps it for next time too.
@@ -989,6 +1029,10 @@ static void window_unload(Window *window) {
   unsubscribe_tick();
   haptic_stop_heartbeat();
   s_hb_mode = HB_OFF;
+#if !defined(PBL_PLATFORM_APLITE)
+  s_hb_hold_want = HB_OFF;
+  s_hb_hold_since = 0;
+#endif
   stop_pulse();
   layer_destroy(s_canvas);
   s_canvas = NULL;
@@ -1000,6 +1044,10 @@ static void push_window(void) {
   s_window = window_create();
   s_show_summary = false;
   s_hb_mode = HB_OFF;
+#if !defined(PBL_PLATFORM_APLITE)
+  s_hb_hold_want = HB_OFF;
+  s_hb_hold_since = 0;
+#endif
   s_rival_active = false;
   s_target_flash_until = 0;
   window_set_click_config_provider(s_window, click_config_provider);

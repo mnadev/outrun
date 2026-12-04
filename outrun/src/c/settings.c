@@ -176,6 +176,17 @@ int32_t settings_pace_step_to_sec_per_km(int32_t display_step_sec) {
   return settings_pace_from_display(display_step_sec);
 }
 
+int32_t settings_step_target_pace(int32_t pace_sec_per_km, int direction) {
+  // Step the displayed pace, then convert back, so UP/DOWN always moves what
+  // the runner sees by exactly one step (15 s/mi doesn't truncate to 14.5).
+  int32_t display = settings_display_pace(pace_sec_per_km);
+  display += direction * PACE_ADJUST_STEP_SEC;
+  if (s_settings.units == UNITS_MI) {
+    return (display * 1000 + METERS_PER_MILE / 2) / METERS_PER_MILE;
+  }
+  return display;
+}
+
 void settings_format_pace(char *buffer, size_t size, int32_t pace_sec_per_km) {
   int32_t display = settings_display_pace(pace_sec_per_km);
   int minutes = display / 60;
