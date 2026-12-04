@@ -309,20 +309,61 @@ void test_no_stride_no_bridge(void) {
   TEST_ASSERT_EQUAL_UINT32(0, run_state_get_stats()->distance_meters);
 }
 
+// A second with a phone report, and the pedometer's batch of 15 steps on
+// every 5th second (PebbleOS counts steps in 5 s epochs): 180 a minute.
+static int s_batch_sec;
+static void report_batched_second(uint32_t metres) {
+  report_second(metres, ++s_batch_sec % 5 == 0 ? 15 : 0);
+}
+
+// A second without the phone, the pedometer's batch on every 5th second.
+static void gap_batched_second(void) {
+  gap_second(++s_batch_sec % 5 == 0 ? 15 : 0);
+}
+
+static void begin_batched(void) {
+  s_day_steps = 5000;
+  s_phone_m = 0;
+  s_batch_sec = 0;
+  mock_watch_set_steps(s_day_steps);
+}
+
+// 40 s of good GPS at 3 m a second, the steps in batches: a 1 m stride.
+static void teach_batched_stride(void) {
+  for (int i = 0; i < 40; i++) {
+    report_batched_second(3);
+  }
+}
+
+static void start_with_batched_stride(void) {
+  begin_batched();
+  run_session_prepare_quick();
+  run_session_start_quick();
+  teach_batched_stride(); // the phone at 120 m
+}
+
 void test_a_running_cadence_keeps_the_run_going(void) {
   start_with_stride();
   // The phone's GPS thinks you stopped, but the watch counts 180 steps a
   // minute: no auto-pause.
   run_session_set_moving(false);
-  for (int i = 0; i < 10; i++) {
-    report_second(3, 3);
+  s_batch_sec = 0;
+  for (int i = 0; i < 30; i++) {
+    report_batched_second(3);
   }
   TEST_ASSERT_EQUAL(RUN_ACTIVE, run_state_get());
-  // Really stopped: the steps end, and the auto-pause follows.
-  for (int i = 0; i < 15; i++) {
-    report_second(0, 0);
+  // Really stopped, right after a batch. PebbleOS counts the epoch the stop
+  // falls in as a partial one, half a batch, 5 s later. The last batch holds
+  // the cadence for 5 s, then 5 s still pause the run.
+  int paused_after = -1;
+  for (int i = 1; i <= 15 && paused_after < 0; i++) {
+    report_second(0, i == 5 ? 7 : 0);
+    if (run_state_get() == RUN_PAUSED) {
+      paused_after = i;
+    }
   }
-  TEST_ASSERT_EQUAL(RUN_PAUSED, run_state_get());
+  TEST_ASSERT_GREATER_THAN_INT(0, paused_after);
+  TEST_ASSERT_LESS_OR_EQUAL_INT(9, paused_after);
 }
 
 void test_the_record_carries_the_average_cadence(void) {
@@ -332,6 +373,110 @@ void test_the_record_carries_the_average_cadence(void) {
   const uint8_t *summary = comm_stub_run_summary();
   TEST_ASSERT_NOT_NULL(summary);
   TEST_ASSERT_UINT8_WITHIN(5, 180, summary[28]);
+}
+
+void test_batched_steps_bridge_a_gap_on_a_bend(void) {
+  start_with_batched_stride();
+  TEST_ASSERT_EQUAL_UINT32(120, run_state_get_stats()->distance_meters);
+  int32_t lead_before = pace_engine_get_data()->distance_from_killer;
+  // 20 s without the phone: four batches, 60 steps at the 1 m stride.
+  for (int i = 0; i < 20; i++) {
+    gap_batched_second();
+  }
+  TEST_ASSERT_EQUAL_UINT32(180, run_state_get_stats()->distance_meters);
+  // The phone is back with the straight line across a bend (45 m, and this
+  // second's 3 m): the steps' 60 m stand.
+  report_batched_second(48);
+  TEST_ASSERT_EQUAL_UINT32(180, run_state_get_stats()->distance_meters);
+  // The chase charges the gap with the distance the runner sees: 60 m in
+  // 21 s against the stalker's 70 m. The phone's line alone (48 m) would
+  // have cost 12 m more; GPS all the way (63 m) 3 m less, the last second's
+  // steps being still in their batch.
+  int32_t lead_change = pace_engine_get_data()->distance_from_killer - lead_before;
+  TEST_ASSERT_INT32_WITHIN(1, -10, lead_change);
+}
+
+void test_a_bridge_rounds_to_the_nearest_meter(void) {
+  // Teach a 1.1 m stride: 33 m every 10 s, as 3s and 4s.
+  static const uint8_t metres[10] = {3, 3, 4, 3, 4, 3, 3, 4, 3, 3};
+  begin_batched();
+  run_session_prepare_quick();
+  run_session_start_quick();
+  for (int i = 0; i < 40; i++) {
+    report_batched_second(metres[i % 10]);
+  }
+  TEST_ASSERT_EQUAL_UINT32(132, run_state_get_stats()->distance_meters);
+  for (int i = 0; i < 15; i++) {
+    gap_batched_second(); // three batches: 45 steps, 49.5 m
+  }
+  report_batched_second(30); // a shorter straight line
+  TEST_ASSERT_EQUAL_UINT32(182, run_state_get_stats()->distance_meters);
+}
+
+void test_a_phone_restart_after_a_bridged_gap_keeps_the_distance(void) {
+  start_with_batched_stride(); // the phone at 120 m
+  for (int i = 0; i < 20; i++) {
+    gap_batched_second(); // bridged to 180 m
+  }
+  // The phone app restarted in the gap and counts from 0 again: the run
+  // keeps the steps' distance, never steps back, and counts on.
+  s_phone_m = 0;
+  report_batched_second(5);
+  TEST_ASSERT_EQUAL_UINT32(180, run_state_get_stats()->distance_meters);
+  report_batched_second(3);
+  TEST_ASSERT_EQUAL_UINT32(183, run_state_get_stats()->distance_meters);
+}
+
+void test_a_clawback_after_a_bridged_gap_holds_then_counts_on(void) {
+  start_with_batched_stride(); // the phone at 120 m
+  for (int i = 0; i < 20; i++) {
+    gap_batched_second(); // bridged to 180 m
+  }
+  // The phone comes back 10 m short of where it was (it took some back):
+  // the run holds at the steps' distance...
+  s_phone_m = 107;
+  report_batched_second(3); // 110
+  TEST_ASSERT_EQUAL_UINT32(180, run_state_get_stats()->distance_meters);
+  // ...and counts on once the phone is past its old peak.
+  for (int i = 0; i < 5; i++) {
+    report_batched_second(3); // 113 .. 125
+  }
+  TEST_ASSERT_EQUAL_UINT32(185, run_state_get_stats()->distance_meters);
+}
+
+void test_a_clawback_teaches_the_stride_nothing(void) {
+  start_with_batched_stride(); // a 1 m stride, the phone at 120 m
+  // The phone takes back 10 m, and the run holds while it climbs back: the
+  // steps of those seconds have no meters to pair with.
+  s_phone_m = 107;
+  for (int i = 0; i < 10; i++) {
+    report_batched_second(3); // 110 .. 137
+  }
+  // A 10 s gap: two batches at the stride, still 1 m.
+  uint32_t before = run_state_get_stats()->distance_meters;
+  for (int i = 0; i < 10; i++) {
+    gap_batched_second();
+  }
+  TEST_ASSERT_EQUAL_UINT32(before + 30, run_state_get_stats()->distance_meters);
+}
+
+void test_a_plan_step_by_distance_can_end_in_a_gap(void) {
+  // 150 m at a 5:00-5:30 target, then 1000 m.
+  static const uint8_t plan[] = {
+    0x0D, 0x96, 0x00, 0x2C, 0x01, 0x4A, 0x01,
+    0x0D, 0xE8, 0x03, 0x2C, 0x01, 0x4A, 0x01,
+  };
+  TEST_ASSERT_TRUE(plan_store_add(3, "Gap", 2, plan, sizeof(plan)));
+  begin_batched();
+  run_session_prepare_planned(3);
+  TEST_ASSERT_TRUE(run_session_start_planned(3));
+  teach_batched_stride(); // 120 m
+  TEST_ASSERT_EQUAL_UINT8(0, run_session_get_progress()->segment_index);
+  for (int i = 0; i < 20; i++) {
+    gap_batched_second(); // the steps carry the run past 150 m
+  }
+  TEST_ASSERT_EQUAL_UINT8(1, run_session_get_progress()->segment_index);
+  TEST_ASSERT_EQUAL(RUN_ACTIVE, run_state_get());
 }
 
 void test_auto_pause_and_resume_buzz(void) {
@@ -574,6 +719,12 @@ int main(void) {
   RUN_TEST(test_no_stride_no_bridge);
   RUN_TEST(test_a_running_cadence_keeps_the_run_going);
   RUN_TEST(test_the_record_carries_the_average_cadence);
+  RUN_TEST(test_batched_steps_bridge_a_gap_on_a_bend);
+  RUN_TEST(test_a_bridge_rounds_to_the_nearest_meter);
+  RUN_TEST(test_a_phone_restart_after_a_bridged_gap_keeps_the_distance);
+  RUN_TEST(test_a_clawback_after_a_bridged_gap_holds_then_counts_on);
+  RUN_TEST(test_a_clawback_teaches_the_stride_nothing);
+  RUN_TEST(test_a_plan_step_by_distance_can_end_in_a_gap);
   RUN_TEST(test_auto_pause_and_resume_buzz);
   RUN_TEST(test_isolated_blip_does_not_resume_run);
   RUN_TEST(test_pausing_during_auto_pause_holds_the_pause);

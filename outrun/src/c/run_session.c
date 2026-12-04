@@ -139,6 +139,7 @@ static void begin_run(void) {
   s_phone_gps_state = 0;
   steps_reset(&s_steps);
   s_bridge_mm = 0;
+  s_seen_pace_sec = UINT32_MAX; // pace times start at 0: none seen yet
   restart_steps();
 #endif
 }
@@ -299,12 +300,18 @@ void run_session_set_phone_distance(uint32_t phone_m) {
   if (s_bridge_mm) {
     // Back from a GPS gap: keep the longer of the steps' distance and the
     // phone's straight line across it (both start where the gap began).
-    uint32_t bridge_m = s_bridge_mm / 1000;
+    // To the nearest meter: never less than the whole meters shown.
+    uint32_t bridge_m = (s_bridge_mm + 500) / 1000;
     uint32_t line_m = phone_m > s_phone_peak ? phone_m - s_phone_peak : 0;
     if (bridge_m > line_m) {
       s_phone_offset += bridge_m - line_m;
     }
     s_bridge_mm = 0;
+  }
+  // A restart or a clawback: the distance doesn't move with you on this
+  // report, so it teaches the stride nothing (the next report starts over).
+  if (phone_m < s_phone_peak) {
+    s_cal_valid = false;
   }
 #endif
   // (A restart within PHONE_CLAWBACK_M of the peak, i.e. in a run's first
@@ -369,9 +376,12 @@ static void track_steps(uint16_t stepped, uint32_t distance) {
   s_seen_pace_sec = pace->last_pace_sec;
   s_pending_steps += stepped;
   if (reported) {
-    // After a gap the distance is a straight line: it teaches nothing.
-    if (s_cal_valid && s_quiet_sec <= BRIDGE_AFTER_SEC) {
+    if (s_cal_valid && s_quiet_sec <= BRIDGE_AFTER_SEC && distance >= s_cal_distance) {
       steps_calibrate(&s_steps, (uint16_t)s_pending_steps, distance - s_cal_distance);
+    } else {
+      // A start, a resume or the end of a gap: the distance since the last
+      // report is none or a straight line, and teaches nothing.
+      steps_calibrate_restart(&s_steps);
     }
     s_cal_distance = distance;
     s_cal_valid = true;
